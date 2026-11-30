@@ -212,6 +212,39 @@ replaces the old one. No invitation delivery or SMS happens from admin actions.
 New phone numbers still need Twilio trial verification until that account is
 upgraded; this provider enrollment cannot be bypassed by the dashboard.
 
+### Invitation opens
+
+Sharing shows whether Twilio accepted a code request for each invitation, the
+first request time in the browser's time zone, and the number of code requests
+including resends. The guest Worker records successful send requests automatically.
+Creating a fresh link resets the figures for that invitation.
+
+Apply migration 0048 before deploying the guest and admin Workers. For a
+historical snapshot, use a single-service Verify CSV from before live tracking
+and run `python3 scripts/backfill-invitation-opens.py <csv> --year 2026 --remote`
+from `year-service`. Review the aggregate matches, then repeat with `--apply`.
+The import matches verification phones to the current invitation in that edition,
+uses the earliest matched verification time, and adds the export's send attempts
+to the live count. Repeating the same snapshot does not add duplicate requests.
+
+Migration 0049 adds return visits. The first observed signed-in view sets the
+baseline. Reopening Pixelbook with a valid session or returning to its tab after
+30 minutes away can count as a return. A change between known device types can
+count immediately. The server groups repeats on the same device type within 30
+minutes. Earlier visits are unavailable, and creating a fresh invitation link
+resets the return count.
+
+Migration 0050 adds the activity history under each invitation's **Activity &
+settings** accordion. It records accepted code requests, counted return visits,
+and link opens. Link opens include a broad device category inferred from the
+browser. To import dates for the existing Twilio totals, add `--history-only` to
+the backfill command. The export has a timestamp per verification and a count of
+resends. A resend without its own timestamp appears as time unavailable.
+
+Migration 0051 adds device categories to future return visits. Earlier returns
+with no saved device show “Device unavailable”. The Invitations list shows a
+read-only “Paperless opted in” badge and filter for the household’s saved choice.
+
 ## Multi-year backend
 
 `GET /api/editions` lists scrapbooks. `POST /api/editions` accepts year, title,

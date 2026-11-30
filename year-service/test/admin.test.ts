@@ -47,6 +47,10 @@ test("private admin authentication, drafts, publishing, uploads, and recipient i
   await db.batch((await readFile('migrations/0039_allow_paperless.sql','utf8')).split('--> statement-breakpoint').map(sql=>db.prepare(sql)));
     await db.exec((await readFile('migrations/0036_invitation_languages.sql','utf8')).replace(/^--.*$/gm,'').replace(/\n/g,' '));
     await db.exec(await readFile('migrations/0047_invitation_link_sent.sql','utf8'));
+    await db.batch((await readFile("migrations/0048_invitation_opened.sql","utf8")).trim().split("\n").map(sql=>db.prepare(sql)));
+    await db.batch((await readFile("migrations/0049_invitation_return_visits.sql","utf8")).trim().split("\n").map(sql=>db.prepare(sql)));
+    await db.batch((await readFile("migrations/0050_invitation_activity.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
+    await db.batch((await readFile("migrations/0051_return_visit_device.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
     const expires=Math.floor(Date.now()/1000)+86400;
     await db.prepare("INSERT INTO invites(id,token_hash,name,phone,expires_at) VALUES('angela',?1,'Angela','+15555550101',?2)").bind(await digest("a".repeat(64)),expires).run();
     let assertion=await signed();
@@ -238,7 +242,7 @@ test("private admin authentication, drafts, publishing, uploads, and recipient i
       assert.equal((await (await link()).json() as {url:string}).url,cloudflareUrl);
       const sentPath=`/api/editions/2026/invitations/${invite.id}/sent`;
       const readInvitation=async()=>{
-        const {people}=await (await req("/api/state")).json() as {people:{id:string;version:number;link_sent:number}[]};
+        const {people}=await (await req("/api/state")).json() as {people:{id:string;version:number;link_sent:number;opened_at:number|null;open_count:number;return_visits:number}[]};
         return people.find(person=>person.id===invite.id)!;
       };
       const {version:linkVersion,link_sent}=await readInvitation();
@@ -252,9 +256,27 @@ test("private admin authentication, drafts, publishing, uploads, and recipient i
       }
       assert.equal((await (await link()).json() as {url:string}).url,cloudflareUrl);
       assert.equal((await guestReq("journal",session)).status,200);
+      await db.prepare("UPDATE invites SET opened_at=123,open_count=2,imported_open_count=5,last_visit_at=456,last_visit_device='desktop',return_visits=3 WHERE id=?1").bind(invite.id).run();
+      const opened=await readInvitation();
+      assert.equal(opened.opened_at,123);
+      assert.equal(opened.open_count,7);
+      assert.equal(opened.return_visits,3);
+      const activityPath=`/api/editions/2026/invitations/${invite.id}/activity`;
+      assert.equal((await req(activityPath,undefined,undefined,'')).status,401);
+      assert.equal((await req(activityPath.replace('/2026/','/2027/'))).status,404);
+      const activity=await (await req(activityPath)).json() as {code_requests:number;return_visits:number;events:{kind:string;occurred_at:number;device:string|null}[]};
+      assert.equal(activity.code_requests,7);
+      assert.equal(activity.return_visits,3);
+      assert.ok(activity.events.some(event=>event.kind==='return'&&event.occurred_at===456&&event.device==='desktop'));
       const rotated=await req(`/api/people/${invite.id}/invite`,{});assert.equal(rotated.status,200);const rotatedUrl=(await rotated.json() as {url:string}).url;assert.notEqual(rotatedUrl,cloudflareUrl);assert.equal((await (await link()).json() as {url:string}).url,rotatedUrl);
       assert.equal((await req(sentPath,{sent:true,version:linkVersion})).status,409);
       assert.equal((await readInvitation()).link_sent,0);
+      const fresh=await readInvitation();
+      assert.equal(fresh.opened_at,null);
+      assert.equal(fresh.open_count,0);
+      assert.equal(fresh.return_visits,0);
+      assert.deepEqual(await (await req(activityPath)).json(),{opened_at:null,code_requests:0,return_visits:0,events:[]});
+      assert.deepEqual(await db.prepare('SELECT last_visit_at,last_visit_device FROM invites WHERE id=?1').bind(invite.id).first(),{last_visit_at:null,last_visit_device:null});
       assert.equal((await guestReq("journal",session)).status,401);
       assert.equal((await req(`/api/people/${invite.id}/revoke`,{})).status,200);assert.equal((await link()).status,409);
     });

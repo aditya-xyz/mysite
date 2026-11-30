@@ -28,6 +28,10 @@ test("invitation, SMS verification, and private media boundaries", async t => {
     await db.exec((await readFile('migrations/0031_sms_send_usage.sql','utf8')).replace(/\n/g,' '));
     const schema = await readFile("migrations/0001_invites.sql", "utf8");
     await db.exec(schema.replace(/\n/g, " "));
+    await db.exec((await readFile('migrations/0048_invitation_opened.sql','utf8')).trim());
+    await db.exec((await readFile('migrations/0049_invitation_return_visits.sql','utf8')).trim());
+    await db.batch((await readFile("migrations/0050_invitation_activity.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
+    await db.batch((await readFile("migrations/0051_return_visit_device.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
     await db.exec((await readFile("migrations/0002_editor.sql","utf8")).replace(/\n/g," "));
     await db.exec((await readFile("migrations/0003_scrapbooks.sql","utf8")).replace(/\n/g," "));
     await db.exec((await readFile("migrations/0004_people.sql","utf8")).replace(/\n/g," "));
@@ -56,24 +60,29 @@ test("invitation, SMS verification, and private media boundaries", async t => {
     const original = new Uint8Array([255,216,255,225,69,88,73,70,0,255,217]);
     await bucket.put("original.jpg", original, {httpMetadata:{contentType:"image/jpeg"}});
     let cookies = "";
-    async function req(path: string, data?: unknown, origin = "https://pilot.test") {
+    const opening=()=>db.prepare("SELECT opened_at,open_count FROM invites WHERE id='angela'").first<{opened_at:number|null;open_count:number}>();
+    async function req(path: string, data?: unknown, origin = "https://pilot.test", extraHeaders:Record<string,string>={}) {
       return mf.dispatchFetch("https://pilot.test/api/"+path, {
         method: data === undefined ? "GET" : "POST",
-        headers: { Cookie:cookies, Origin:origin, "Content-Type":"application/json" },
+        headers: { Cookie:cookies, Origin:origin, "Content-Type":"application/json", ...extraHeaders },
         ...(data === undefined ? {} : {body:JSON.stringify(data)})
       });
     }
     await t.test("unauthenticated journal and media are denied", async () => {
       for (const route of ["journal", "media/personal", "media/shared", "media/personal/original"]) assert.equal((await req(route)).status,401);
+      assert.equal((await req('visit',{})).status,401);
     });
     await t.test("bad invite and cross-origin writes are denied", async () => {
       assert.equal((await req("open",{token:"c".repeat(64)})).status,401);
       assert.equal((await req("open",{token:"a".repeat(64)},"https://other.test")).status,403);
-      const opened = await req("open",{token:"a".repeat(64)});
+      const opened = await req("open",{token:"a".repeat(64)},"https://pilot.test",{"User-Agent":"Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)"});
       assert.equal(opened.status,200);
       const header=opened.headers.get("Set-Cookie")!;
       assert.match(header,/HttpOnly; Secure; SameSite=Strict/);cookies=header.split(";")[0];
       assert.equal((await req("journal")).status,401);
+      assert.deepEqual(await opening(),{opened_at:null,open_count:0});
+      const linkEvent=await db.prepare("SELECT kind,device,occurred_at FROM invitation_activity WHERE invite_id='angela'").first();
+      assert.equal(linkEvent?.kind,'link');assert.equal(linkEvent.device,'tablet');assert.ok(linkEvent.occurred_at);
     });
     await t.test("a code cannot be checked before sending; only one simultaneous send is allowed", async () => {
       assert.equal((await req("verify",{code:"123456"})).status,429);
@@ -92,6 +101,9 @@ test("invitation, SMS verification, and private media boundaries", async t => {
       assert.equal((await first).status,200);
       assert.equal(sent.length,1);
       assert.equal(sent[0].get("Channel"),"sms");
+      const firstOpen=await opening();
+      assert.ok(firstOpen?.opened_at);
+      assert.equal(firstOpen.open_count,1);
       assert.equal((await db.prepare('SELECT sum(attempts) n FROM sms_send_usage').first<{n:number}>())?.n,1);
     });
     await t.test("global exhaustion blocks Twilio calls and preserves a previously sent code",async()=>{
@@ -118,8 +130,10 @@ test("invitation, SMS verification, and private media boundaries", async t => {
       try{
         const opened=await req("open",{token:"a".repeat(64)});
         cookies=opened.headers.get("Set-Cookie")!.split(";")[0];
+        const firstOpen=await opening();
         const requested=await req("send",{});
         assert.equal(requested.status,200);
+        assert.deepEqual(await opening(),{opened_at:firstOpen?.opened_at,open_count:2});
         assert.equal((await requested.json() as {retryAfter:number}).retryAfter,0);
         const verified=await req("verify",{code:"123456"});
         assert.equal(verified.status,200);
@@ -141,6 +155,45 @@ test("invitation, SMS verification, and private media boundaries", async t => {
       assert.equal((await req("media/other-photo/original")).status,404);
       assert.equal((await req("media/shared/original")).status,404);
     });
+    await t.test('same-session returns group device repeats and count an immediate device change',async()=>{
+      const visits=()=>db.prepare('SELECT last_visit_at,return_visits FROM invites WHERE id=\'angela\'').first();
+      assert.deepEqual(await visits(),{last_visit_at:null,return_visits:0},'Journal reads do not record visits');
+      assert.equal((await req('visit',{},'https://other.test')).status,403);
+      const phone={'Sec-CH-UA-Mobile':'?1'};
+      const desktop={'User-Agent':'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'};
+      const switchOnly='visit?device-change-only=1';
+      assert.equal((await req(switchOnly,{},'https://pilot.test',phone)).status,204);
+      assert.deepEqual(await visits(),{last_visit_at:null,return_visits:0});
+      assert.equal((await req('visit',{inviteId:'other'},'https://pilot.test',phone)).status,204);
+      const first=await visits();
+      assert.ok(first?.last_visit_at);
+      assert.equal(first.return_visits,0);
+      assert.equal((await req('visit',{},'https://pilot.test',phone)).status,204);
+      assert.deepEqual(await visits(),first);
+      const reopened=await req('open',{token:'a'.repeat(64)});
+      assert.equal(reopened.status,200);
+      assert.equal(reopened.headers.getSetCookie().some(value=>value.startsWith('__Host-year_session=')),false);
+      assert.equal((await req('journal')).status,200);
+      const returns=await Promise.all([req(switchOnly,{},'https://pilot.test',desktop),req('visit',{},'https://pilot.test',desktop)]);
+      assert.deepEqual(returns.map(r=>r.status),[204,204]);
+      assert.equal((await visits())?.return_visits,1);
+      assert.equal((await req('visit',{})).status,204,'An unidentified device does not bypass the cooldown');
+      assert.equal((await visits())?.return_visits,1);
+      assert.equal((await req('visit',{},'https://pilot.test',phone)).status,204);
+      assert.equal((await visits())?.return_visits,2);
+      const history=await db.prepare("SELECT kind,count(*) AS total FROM invitation_activity WHERE invite_id='angela' AND kind IN ('code','return') GROUP BY kind ORDER BY kind").all();
+      assert.deepEqual(history.results,[{kind:'code',total:2},{kind:'return',total:2}]);
+      const devices=await db.prepare("SELECT device FROM invitation_activity WHERE invite_id='angela' AND kind='return' ORDER BY id").all();
+      assert.deepEqual(devices.results,[{device:'desktop'},{device:'phone'}]);
+      await db.prepare("UPDATE invites SET last_visit_at=unixepoch()-1800 WHERE id='angela'").run();
+      assert.equal((await req(switchOnly,{},'https://pilot.test',phone)).status,204);
+      assert.equal((await visits())?.return_visits,2,'A short tab refocus on the same device does not count');
+      assert.equal((await req('visit',{},'https://pilot.test',phone)).status,204);
+      assert.equal((await visits())?.return_visits,3,'A same-device visit can count after the cooldown');
+      assert.deepEqual(await db.prepare("SELECT last_visit_at,return_visits FROM invites WHERE id='other'").first(),{last_visit_at:null,return_visits:0});
+      const switched=await req('open',{token:'b'.repeat(64)});
+      assert.ok(switched.headers.getSetCookie().some(value=>value.startsWith('__Host-year_session=;')));
+    });
     await t.test('only explicitly versioned public shell assets are browser cacheable',async()=>{
       for(const file of ['app.bundle.js','app.styles.css','theme.js','fonts/asap-variable.woff2']){
         assert.match((await mf.dispatchFetch('https://example.com/'+file+'?v=0123456789abcdef')).headers.get('Cache-Control')!,/public.*immutable/);
@@ -160,8 +213,10 @@ test("invitation, SMS verification, and private media boundaries", async t => {
       await db.prepare('DELETE FROM sms_send_usage').run();
       sendFailure=true;
       const before=sent.length;
+      const beforeOpen=await opening();
       assert.equal((await req('send',{})).status,503);
       assert.equal(sent.length,before+1);
+      assert.deepEqual(await opening(),beforeOpen);
       assert.equal((await db.prepare('SELECT sum(attempts) n FROM sms_send_usage').first<{n:number}>())?.n,1);
       sendFailure=false;
     });
@@ -181,6 +236,7 @@ test("invitation, SMS verification, and private media boundaries", async t => {
       assert.equal((await req("journal")).status,401);
       assert.equal((await req("media/personal")).status,401);
       assert.equal((await req("send",{})).status,401);
+      assert.equal((await req('visit',{})).status,401);
     });
   } finally {await mf.dispose();}
 });

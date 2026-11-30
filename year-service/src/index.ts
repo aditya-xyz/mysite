@@ -45,10 +45,19 @@ interface Env extends AddressEnv, SmsBudgetEnv {
 interface Invite extends InvitationAudience { version:number; person_id: string | null; edition_year: number; id: string; name: string; phone: string; expires_at: number; challenge_expires_at: number }
 interface Photo { id: string; invite_id: string | null; preview_key: string; original_key: string | null; filename: string | null; caption: string; alt: string }
 const INVITE = "__Host-year_invite", SESSION = "__Host-year_session";
+const RETURN_VISIT_INTERVAL = 30 * 60;
 const SMS_TEST_ASSETS = new Set(['/sms-test', '/sms-test/', '/sms-test/index.html', '/sms-test/styles.css', '/sms-test/test.js']);
 class Failure extends Error { constructor(public status: number, message: string, public retryAfter?:number, public code?:string) { super(message); } }
 const json = (data: unknown, status = 200, headers?: HeadersInit) =>
   Response.json(data, { status, headers });
+
+function browserDevice(headers: Headers) {
+  const agent=headers.get('User-Agent')||'';
+  if (/iPad|Tablet|Kindle|Silk|PlayBook/i.test(agent)||(/Android/i.test(agent)&&!/Mobile/i.test(agent))) return 'tablet';
+  if (headers.get('Sec-CH-UA-Mobile')==='?1'||/iPhone|iPod|Windows Phone|Mobile/i.test(agent)) return 'phone';
+  if (/Windows NT|Macintosh|X11|CrOS/i.test(agent)) return 'desktop';
+  return 'unknown';
+}
 
 async function limited(env: Env, key: string, max: number, seconds: number) {
   // One atomic UPSERT: concurrent requests cannot each claim the final slot.
@@ -168,7 +177,7 @@ async function route(request: Request, env: Env, ctx:ExecutionContext, timings:s
   if (path.startsWith("/api/") && request.method === "POST") {
     const ip = request.headers.get("CF-Connecting-IP") || "local";
     const hash=await digest(ip);
-    const interaction=['/api/gift/quote','/api/gift/claim','/api/gift/mockup','/api/gift/mockup/lookup','/api/print/orders'].includes(path)||path.startsWith('/api/delivery-address/');
+    const interaction=['/api/gift/quote','/api/gift/claim','/api/gift/mockup','/api/gift/mockup/lookup','/api/print/orders','/api/visit'].includes(path)||path.startsWith('/api/delivery-address/');
     if(interaction){
       // Verified app activity has its own network budget; it cannot exhaust login protection.
       // Invalid/expired sessions still consume the original unauthenticated limit.
@@ -179,8 +188,9 @@ async function route(request: Request, env: Env, ctx:ExecutionContext, timings:s
   if (path === "/api/open" && request.method === "POST") {
     const data = await body(request);
     if (!validToken(data.token)) throw new Failure(401, "This invitation link is not valid.");
-    const row = await env.DB.prepare("SELECT name,addressed_to,edition_year,share_socials FROM invites WHERE token_hash=?1 AND revoked_at IS NULL AND expires_at>?2")
-      .bind(await digest(data.token), now()).first<{ name: string; addressed_to:string|null;edition_year:number;share_socials:number }>();
+    const tokenHash=await digest(data.token);
+    const row = await env.DB.prepare("SELECT id,name,addressed_to,edition_year FROM invites WHERE token_hash=?1 AND revoked_at IS NULL AND expires_at>?2")
+      .bind(tokenHash,now()).first<{ id:string;name:string;addressed_to:string|null;edition_year:number }>();
     if (!row) throw new Failure(401, "This invitation link is not valid or has expired.");
     let offline=false;
     try{await requireActive(env,row.edition_year);}catch(error){
@@ -189,8 +199,15 @@ async function route(request: Request, env: Env, ctx:ExecutionContext, timings:s
     }
     const preferred=env.SOCIAL_JOURNAL_ORIGIN||env.JOURNAL_ORIGIN;
     if(preferred && new URL(preferred).origin!==url.origin)return json({redirectUrl:new URL(preferred).origin+"/#"+data.token});
+    ctx.waitUntil(env.DB.prepare(`INSERT INTO invitation_activity(invite_id,kind,occurred_at,device)
+      SELECT id,'link',?1,?2 FROM invites WHERE token_hash=?3 AND revoked_at IS NULL AND expires_at>?1`)
+      .bind(now(),browserDevice(request.headers),tokenHash).run().catch(()=>console.error('Could not record invitation link activity.')));
+    const sessionToken=cookie(request,SESSION);
+    const sameSession=!offline&&validToken(sessionToken)&&await env.DB.prepare(
+      'SELECT 1 FROM sessions WHERE token_hash=?1 AND invite_id=?2 AND expires_at>?3'
+    ).bind(await digest(sessionToken),row.id,now()).first();
     const headers=new Headers();headers.append("Set-Cookie",sessionCookie(INVITE,data.token,86400));
-    headers.append("Set-Cookie",sessionCookie(SESSION,"",0));
+    if(!sameSession)headers.append("Set-Cookie",sessionCookie(SESSION,"",0));
     if(offline)return json({offline:true},200,headers);
     return json({ name: invitationName(row) }, 200, headers);
   }
@@ -216,9 +233,9 @@ async function route(request: Request, env: Env, ctx:ExecutionContext, timings:s
       if(!challenge)throw new Failure(401,"This invitation changed. Please reopen your invitation.");
       const result = await twilio(env, "Verifications", { To: i.phone, Channel: "sms" });
       if (result.status !== "pending") throw new Failure(503, "The text could not be sent. Please try again later.");
-      const sent=await env.DB.prepare(`UPDATE invites SET challenge_expires_at=?1
+      const sent=await env.DB.prepare(`UPDATE invites SET challenge_expires_at=?1,opened_at=coalesce(opened_at,?6),open_count=open_count+1
         WHERE id=?2 AND last_sent_at=?3 AND version=?4 AND revoked_at IS NULL AND expires_at>?5 RETURNING id`)
-        .bind(stamp+600,i.id,challenge.last_sent_at,i.version,now()).first();
+        .bind(stamp+600,i.id,challenge.last_sent_at,i.version,now(),stamp).first();
       if(!sent)throw new Failure(401,"This invitation changed. Please reopen your invitation.");
       return json({sent:true,retryAfter:0});
     });
@@ -248,6 +265,21 @@ async function route(request: Request, env: Env, ctx:ExecutionContext, timings:s
     const raw = cookie(request, SESSION);
     if (validToken(raw)) await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?1").bind(await digest(raw)).run();
     return json({ loggedOut: true }, 200, { "Set-Cookie": sessionCookie(SESSION, "", 0) });
+  }
+  if (path === '/api/visit' && request.method === 'POST') {
+    const invite = await authenticated(request,env);
+    const stamp = now();
+    const switchOnly=url.searchParams.get('device-change-only')==='1';
+    // The first observed visit sets the baseline. A known device change bypasses the cooldown.
+    // The condition and the activity trigger run in one write, including when multiple tabs report at once.
+    await env.DB.prepare(`UPDATE invites
+      SET return_visits=return_visits+(last_visit_at IS NOT NULL),last_visit_at=?1,last_visit_device=?5
+      WHERE id=?2 AND version=?3 AND (
+        (?6=0 AND (last_visit_at IS NULL OR last_visit_at<=?4))
+        OR (last_visit_device IS NOT NULL AND last_visit_device<>'unknown' AND ?5<>'unknown' AND last_visit_device<>?5)
+      )`)
+      .bind(stamp,invite.id,invite.version,stamp-RETURN_VISIT_INTERVAL,browserDevice(request.headers),Number(switchOnly)).run();
+    return new Response(null,{status:204});
   }
   if(path==='/api/delivery-address'||path.startsWith('/api/delivery-address/')){
     const invite=await authenticated(request,env);

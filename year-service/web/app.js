@@ -26,6 +26,18 @@ const viewerLoading={resolveSource:source=>sessionImages.url(source),isUsableURL
 let photoOpening=null;
 let viewerPhotos=[],viewerIndex=-1,viewerReturnFocus,keepsake,pixelGift,scrapbookMotion,stopGiftDeadline;
 let preparedFile, selected, journal, generation = 0, originalRequest, downloadPending=false, imageObserver, layoutObserver, closeTimer;
+const returnVisitInterval = 30 * 60 * 1000;
+const reloaded = performance.getEntriesByType('navigation')[0]?.type === 'reload';
+let journalShown=false, visitStarted=false, hiddenAt;
+function recordVisibleVisit(verified=false) {
+  if(!journalShown||document.visibilityState!=='visible')return;
+  const resumed=hiddenAt!==undefined;
+  const fullVisit=verified||(!visitStarted&&!reloaded)||(resumed&&Date.now()-hiddenAt>=returnVisitInterval);
+  const checkDeviceChange=!fullVisit&&(resumed||!visitStarted);
+  visitStarted=true;
+  hiddenAt=undefined;
+  if(fullVisit||checkDeviceChange)fetch(fullVisit?'/api/visit':'/api/visit?device-change-only=1',{method:'POST',keepalive:true}).catch(()=>{});
+}
 const escape = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(path, data) {
   if(data===undefined){try{return await readResource('/api/'+path);}catch(error){if([401,403].includes(error.status))sessionImages.clear();throw error;}}
@@ -73,6 +85,7 @@ function showOffline(){
 }
 function message(error) { if(error.code==='SCRAPBOOK_OFFLINE'){showOffline();return;} app.innerHTML = `<section class="entry"><p class="kicker">A private edition</p><h1>Pixelbook is taking a nap.</h1><p>${escape(error.message)}</p><button class="text-button" id="retry">Try again</button></section>`; document.querySelector('#retry').onclick = start; }
 async function start() {
+  journalShown=false;
   clearBrand();
   const footer=document.querySelector('footer');footer.hidden=true;footer.replaceChildren();
   try {
@@ -94,7 +107,7 @@ function showCode(invite) {
   const form=app.querySelector('form'),input=form.querySelector('#code'),button=form.querySelector('[type=submit]');
   input.focus();
   input.oninput=()=>{input.value=input.value.replace(/\D/g,'').slice(0,6);if(input.value.length===6&&!button.disabled)form.requestSubmit();};
-  form.onsubmit = async e => {e.preventDefault();if(button.disabled||!/^\d{6}$/.test(input.value))return;button.disabled=true;try {await api('verify',{code:input.value});journal=await api('journal');showJournal();} catch(error){if(error.code==='SCRAPBOOK_OFFLINE'){showOffline();return;}document.querySelector('#error').textContent=error.message;button.disabled=false;}};
+  form.onsubmit = async e => {e.preventDefault();if(button.disabled||!/^\d{6}$/.test(input.value))return;button.disabled=true;try {await api('verify',{code:input.value});journal=await api('journal');showJournal(true);} catch(error){if(error.code==='SCRAPBOOK_OFFLINE'){showOffline();return;}document.querySelector('#error').textContent=error.message;button.disabled=false;}};
 }
 function layoutPhotoGrid(grid){
   if(!grid)return;
@@ -104,7 +117,7 @@ function layoutPhotoGrid(grid){
   const spans=[...grid.querySelectorAll('.card')].map(card=>[card,'span '+Math.ceil((card.getBoundingClientRect().height+gap)/(unit+gap))]);
   spans.forEach(([card,span])=>{if(card.style.gridRowEnd!==span)card.style.gridRowEnd=span;});
 }
-function showJournal() {
+function showJournal(verified=false) {
   sessionImages.configure(journal.mediaCacheScope,[...journal.photos.flatMap(photo=>[photo.src,photo.viewerSrc]),...(journal.gift?.designs||[]).map(design=>design.src),...Object.values(journal.themeAssets||{})],journal.mediaCacheExpiresAt);
 
   installLocalization(journal);
@@ -175,6 +188,8 @@ function showJournal() {
     if(!keepsake?.hasSavedPostcard?.()){keepsake?.destroy();app.querySelector('.pb-presents')?.remove();}
   },{refresh:()=>api('gift/deadline')}):null;
   window.scrollTo(0,0);
+  journalShown=true;
+  recordVisibleVisit(verified);
 }
 function galleryImage(photo){
   return [...app.querySelectorAll('.card')].find(card=>card.dataset.photo===photo.id)?.querySelector('img');
@@ -326,6 +341,11 @@ dialog.addEventListener('cancel',event=>{event.preventDefault();closePhoto();});
 dialog.addEventListener('animationend',event=>{if(event.target===dialog&&event.animationName==='photo-exit'&&dialog.classList.contains('is-closing'))dialog.close();});
 dialog.addEventListener('click',event=>{if(event.target===dialog){const rect=dialog.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)closePhoto();}});
 dialog.addEventListener('close',()=>{photoOpening?.cancel();photoOpening=null;photoSlide.cancel();photoSlide.clearNeighbors();clearTimeout(closeTimer);dialog.classList.remove('is-closing','is-returning');resetPhotoDrag();generation++;originalRequest?.abort();downloadPending=false;preparedFile=null;selected=null;swipeStart=null;pointers.clear();viewerPhotos=[];viewerIndex=-1;dialog.querySelector('img').removeAttribute('src');const restore=viewerReturnFocus;viewerReturnFocus=null;restore?.focus({preventScroll:true});});
-window.addEventListener('pagehide',()=>{photoSlide.cancel();sessionImages.clear();});
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden')hiddenAt??=Date.now();
+  else recordVisibleVisit();
+});
+window.addEventListener('pagehide',()=>{hiddenAt??=Date.now();journalShown=false;photoSlide.cancel();sessionImages.clear();});
 window.addEventListener('pageshow',event=>{if(event.persisted)start();});
+window.addEventListener('hashchange',()=>{if(/^[a-f0-9]{64}$/.test(location.hash.slice(1)))start();});
 start();
