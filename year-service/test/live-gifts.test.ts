@@ -33,7 +33,7 @@ test('scoped live gifts enforce identity, caps, exact artwork and one submission
  await db.prepare("DELETE FROM live_gift_orders WHERE order_id IN ('mug-migrated','postcard-migrated')").run();
  const env={DB:db as any,MEDIA:media as any,LIVE_GIFT_ORDERING:'true',PRINT_ORDER_MODE:'handwrytten_live',PRINTFUL_ENABLED:'true',PRINTFUL_API_TOKEN:'synthetic',PRINTFUL_STORE_ID:'123',SOCIAL_JOURNAL_ORIGIN:'https://live.test',HANDWRYTTEN_API_KEY:'synthetic',HANDWRYTTEN_PREVIEWS_ENABLED:'true'};
  const address={line1:'1 Synthetic Lane',line2:'',city:'Testville',state:'CA',postalCode:'90001',country:'US'};
- const calls:string[]=[];let mug:any=null,mugPayload:any=null,mugCost='19.99',loseConfirm=false,loseCreate=false,costsPending=false,readOnlyOrderToken=false,mode=0,previewTotal=4.86,basket:any[]=[],basketTotal=4.86,postcardAccepted=false,nextVendorId=100,vendorOrders=new Map<number,any>(),placeMetadata:string[]=[],detailIds:number[]=[],postcardDetailsStatus:string|null=null,postcardDetailsError=false,onPostcardDetails:((id:number)=>Promise<void>|void)|null=null;
+ const calls:string[]=[];let basketState:string|undefined,mug:any=null,mugPayload:any=null,mugCost='19.99',loseConfirm=false,loseCreate=false,costsPending=false,readOnlyOrderToken=false,mode=0,previewTotal=4.86,basket:any[]=[],basketTotal=4.86,postcardAccepted=false,nextVendorId=100,vendorOrders=new Map<number,any>(),placeMetadata:string[]=[],detailIds:number[]=[],postcardDetailsStatus:string|null=null,postcardDetailsError=false,onPostcardDetails:((id:number)=>Promise<void>|void)|null=null;
  const cents=(v:number)=>Math.round(v*100)/100;
  function wrapDb(realDb:any,hooks:{onBatch?:(sqls:string[])=>void;onRun?:(sql:string)=>void}){
   const wrapStmt=(stmt:any,sql:string):any=>({
@@ -73,7 +73,7 @@ test('scoped live gifts enforce identity, caps, exact artwork and one submission
   if(path.endsWith('/orders/placeBasket')){
    assert.ok(mode===0||mode===1);const vid=nextVendorId++;placeMetadata.push(body.client_metadata);
    vendorOrders.set(vid,{id:vid,client_metadata:body.client_metadata,status:'basket',test_mode:mode,quantity:1,payed:basketTotal});
-   basket=[{id:vid,card_id:42,quantity:1,client_metadata:body.client_metadata,address_to:{country:body.addresses[0].to_country,address1:body.addresses[0].to_address1,address2:body.addresses[0].to_address2,city:body.addresses[0].to_city,state:body.addresses[0].to_state,zip:body.addresses[0].to_zip},card_orders:[{id:vid+100}],totals:{card:3.75,delivery_cost:cents(basketTotal-4.04),shipping:0,insert:0,gift_card:0,subtotal:cents(basketTotal-.29)},price_structure:{card:{money:3.75},postage:{money:cents(basketTotal-4.04)},tax:{money:.29}}}];return Response.json({status:'ok'});
+   basket=[{id:vid,card_id:42,quantity:1,client_metadata:body.client_metadata,address_to:{country:body.addresses[0].to_country,address1:body.addresses[0].to_address1,address2:body.addresses[0].to_address2,city:body.addresses[0].to_city,state:basketState??body.addresses[0].to_state,zip:body.addresses[0].to_zip},card_orders:[{id:vid+100}],totals:{card:3.75,delivery_cost:cents(basketTotal-4.04),shipping:0,insert:0,gift_card:0,subtotal:cents(basketTotal-.29)},price_structure:{card:{money:3.75},postage:{money:cents(basketTotal-4.04)},tax:{money:.29}}}];return Response.json({status:'ok'});
   }
   if(path.endsWith('/basket/remove')){basket=[];return Response.json({status:'ok'});}
   if(path.endsWith('/basket/send')){
@@ -91,7 +91,7 @@ test('scoped live gifts enforce identity, caps, exact artwork and one submission
   assert.fail('Unexpected provider request '+path);
  });
  async function reset(){
-  calls.length=0;mug=null;mugPayload=null;mugCost='19.99';loseConfirm=false;loseCreate=false;costsPending=false;readOnlyOrderToken=false;mode=0;previewTotal=4.86;basket=[];basketTotal=4.86;postcardAccepted=false;nextVendorId=100;vendorOrders=new Map();placeMetadata=[];detailIds=[];postcardDetailsStatus=null;postcardDetailsError=false;onPostcardDetails=null;
+  calls.length=0;basketState=undefined;mug=null;mugPayload=null;mugCost='19.99';loseConfirm=false;loseCreate=false;costsPending=false;readOnlyOrderToken=false;mode=0;previewTotal=4.86;basket=[];basketTotal=4.86;postcardAccepted=false;nextVendorId=100;vendorOrders=new Map();placeMetadata=[];detailIds=[];postcardDetailsStatus=null;postcardDetailsError=false;onPostcardDetails=null;
   await db.exec("DELETE FROM digital_postcards; DELETE FROM live_gift_orders; DELETE FROM live_gift_permissions WHERE invitation_id!='home'; DELETE FROM mug_orders; DELETE FROM print_orders; DELETE FROM print_fulfillment_lock; DELETE FROM handwrytten_previews;");
  }
  async function seedMug(destination=address,shippingMethod='STANDARD'){
@@ -249,6 +249,16 @@ test('scoped live gifts enforce identity, caps, exact artwork and one submission
     assert.equal(calls.includes('POST /v2/basket/send'),total<=7);
     assert.equal(await liveState('print-live'),total<=7?'submitted':'review');
     assert.equal(basket.length,0);
+   }
+  });
+  await t.test('Handwrytten BLANK state only matches an omitted state',async()=>{
+   for(const state of ['', 'Maharashtra']){
+    await reset();await seedPrint();basketState='BLANK';
+    const destination={...address,country:'IN',state,city:'Mumbai',postalCode:'400001'};
+    await db.prepare("UPDATE print_orders SET address_json=?1,handwrytten_order_json=json_set(handwrytten_order_json,'$.addresses[0].to_country','India','$.addresses[0].to_city',?2,'$.addresses[0].to_state',?3,'$.addresses[0].to_zip',?4) WHERE id='print-live'").bind(JSON.stringify(destination),destination.city,state,destination.postalCode).run();
+    await tickPrintFulfillment(env);
+    assert.equal(await liveState('print-live'),state?'unknown':'submitted');
+    assert.equal(calls.filter(call=>call==='POST /v2/basket/send').length,state?0:1);
    }
   });
   await t.test('postcard preview over $7 never enters basket, even with old admin override',async()=>{await reset();await seedPrint();previewTotal=7.01;await tickPrintFulfillment(env);assert.equal(await liveState('print-live'),'review');assert.equal(calls.some(c=>c.includes('placeBasket')||c.includes('basket/send')),false);});

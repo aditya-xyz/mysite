@@ -18,12 +18,12 @@ export function cutoffSchedule(lastDay:string,year:number){
  return {closesAt:pacific(0),runAt:pacific(6)};
 }
 export function countryDeadline(policy:CardFallbackPolicy,country:unknown){
- const international=typeof country==='string'&&country!==''&&country!=='US';
+ const international=typeof country==='string'&&country!==''&&country!=='US'&&country!=='NL';
  return {closesAt:international?policy.international_cutoff:policy.us_cutoff,runAt:international?policy.international_run_at:policy.us_run_at};
 }
 // Re-read editable dates inside the reservation so an in-flight claim cannot use an old cutoff.
 export const giftReservationOpenSQL=`NOT EXISTS(SELECT 1 FROM card_fallback_policies cutoff_policy WHERE cutoff_policy.year=i.edition_year AND unixepoch()>=
- CASE WHEN coalesce(nullif((SELECT CASE WHEN json_valid(gp.mailing_address) THEN json_extract(gp.mailing_address,'$.country') END FROM people gp WHERE gp.id=i.person_id),''),'US')!='US'
+ CASE WHEN coalesce(nullif((SELECT CASE WHEN json_valid(gp.mailing_address) THEN json_extract(gp.mailing_address,'$.country') END FROM people gp WHERE gp.id=i.person_id),''),'US') NOT IN ('US','NL')
  THEN cutoff_policy.international_cutoff ELSE cutoff_policy.us_cutoff END)`;
 export async function giftWindow(db:D1Database,invite:Pick<InvitationAudience,'id'|'person_id'|'edition_year'>,at=now()){
  const policy=await db.prepare(`SELECT p.*,(SELECT mailing_address FROM people WHERE id=?2) AS mailing_address,

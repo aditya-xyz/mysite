@@ -407,6 +407,28 @@ test('local print ordering is gated, atomic, private, and preserves submitted sn
    const history=await (await admin('editions/2026/print-orders')).json() as any;assert.equal(history.orders.length,1);assert.equal(history.counts[0].count,1);assert.equal(history.counts[0].used,0);assert.equal(history.counts[0].can_reset,0);
    assert.equal((await status()).eligible,true);const next=(await (await guest('print/orders',await order())).json() as any).order;assert.notEqual(next.id,placed.id);assert.equal((await status()).eligible,false);
   });
+  await t.test('print history reflects actual checkout mode and identifies queued live orders',async()=>{
+   await reset();
+   const {order:placed}=await (await guest('print/orders',await order())).json() as any;
+   const historyMode=async()=>{
+    const response=await admin('editions/2026/print-orders');
+    assert.equal(response.status,200);
+    return (await response.json() as any).orders[0].fulfillment_mode;
+   };
+   assert.equal(await historyMode(),null);
+   await db.prepare("INSERT INTO print_fulfillment(order_id,state,quote_only) VALUES(?1,'pending',1)").bind(placed.id).run();
+   assert.equal(await historyMode(),'quote');
+   await db.prepare('UPDATE print_fulfillment SET quote_only=0 WHERE order_id=?1').bind(placed.id).run();
+   await db.prepare("INSERT INTO live_gift_orders(order_id,kind,year,invitation_id,max_cents) VALUES(?1,'postcard',2026,'invite',700)").bind(placed.id).run();
+   assert.equal(await historyMode(),'live-queued');
+   await db.prepare("UPDATE print_orders SET handwrytten_quote_json=?1 WHERE id=?2").bind(JSON.stringify({testMode:false}),placed.id).run();
+   assert.equal(await historyMode(),'live');
+   await db.prepare("UPDATE print_orders SET status='submitted',provider_id='handwrytten-test-123',handwrytten_quote_json=NULL WHERE id=?1").bind(placed.id).run();
+   assert.equal(await historyMode(),'test');
+   await db.prepare("DELETE FROM live_gift_orders WHERE order_id=?1").bind(placed.id).run();
+   await db.prepare("UPDATE print_orders SET provider_id='handwrytten-live-124' WHERE id=?1").bind(placed.id).run();
+   assert.equal(await historyMode(),'live');
+  });
   await t.test('print allowance reset blocks active or uncertain fulfillment and retains unsent review history',async()=>{
    for(const state of ['pending','preparing','staging','staged','submitting','unknown','review']){
     await reset();const placed=(await (await guest('print/orders',await order())).json() as any).order;

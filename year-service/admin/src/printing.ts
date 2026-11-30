@@ -18,7 +18,15 @@ export async function printAdminRoute(request:Request,env:PrintEnv,path:string,y
   return Response.json(await resetPrintAllowance(env,year,reset[1],await readBody()));
  }
  if(path==='/api/print-orders'&&request.method==='GET'){
-  const rows=await env.DB.prepare("SELECT o.id,o.invitation_id,o.status,o.recipient_name,o.note,o.default_note,o.address_json,o.created_at,o.allowance_reset_at,o.card_count,o.format,o.back_text,o.authors,o.handwrytten_preview_id,o.handwrytten_order_json,o.handwrytten_quote_json,o.recipe_json,o.provider_id,o.budget_review_required,o.budget_approved_cents,o.budget_approved_by,o.budget_approved_at,f.quote_only,f.state AS fulfillment_state,f.error AS fulfillment_error FROM print_orders o LEFT JOIN print_fulfillment f ON f.order_id=o.id WHERE o.year=?1 AND o.status IN ('preparing','simulated','submitted','unknown') ORDER BY o.created_at DESC LIMIT 200").bind(year).all();
+  const rows=await env.DB.prepare(`SELECT o.id,o.invitation_id,o.status,o.recipient_name,o.note,o.default_note,o.address_json,o.created_at,o.allowance_reset_at,o.card_count,o.format,o.back_text,o.authors,o.handwrytten_preview_id,o.handwrytten_order_json,o.handwrytten_quote_json,o.recipe_json,o.provider_id,o.budget_review_required,o.budget_approved_cents,o.budget_approved_by,o.budget_approved_at,f.quote_only,f.state AS fulfillment_state,f.error AS fulfillment_error,
+ CASE WHEN o.provider_id GLOB 'handwrytten-live-*' THEN 'live'
+      WHEN o.provider_id GLOB 'handwrytten-test-*' THEN 'test'
+      WHEN f.quote_only=1 THEN 'quote'
+      WHEN l.order_id IS NOT NULL THEN
+        CASE json_extract(o.handwrytten_quote_json,'$.testMode') WHEN 1 THEN 'test' WHEN 0 THEN 'live' ELSE 'live-queued' END
+      WHEN f.order_id IS NOT NULL THEN 'test' END AS fulfillment_mode
+ FROM print_orders o LEFT JOIN print_fulfillment f ON f.order_id=o.id ${postcardLiveJoinSQL}
+ WHERE o.year=?1 AND o.status IN ('preparing','simulated','submitted','unknown') ORDER BY o.created_at DESC LIMIT 200`).bind(year).all();
   const counts=await env.DB.prepare(`SELECT i.id AS invitation_id,
  (SELECT count(*) FROM print_orders h WHERE h.invitation_id=i.id AND h.year=i.edition_year AND h.status IN ('preparing','simulated','submitted','unknown')) AS count,
  i.print_order_count AS used,o.id AS active_order_id,o.status,

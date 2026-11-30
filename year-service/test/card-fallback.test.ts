@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import {cardFallbackPreview,tickCardFallback} from '../src/card-fallback.ts';
-import {countryDeadline,giftWindow,cutoffSchedule} from '../src/gift-deadline.ts';
+import {countryDeadline,giftWindow,cutoffSchedule,giftReservationOpenSQL} from '../src/gift-deadline.ts';
 import {createPrintOrder,printStatus,finishSavedPrintOrder,type PrintEnv} from '../src/printing.ts';
 import {createMugOrder,mugStatus,mugQuote} from '../src/mug-orders.ts';
 import {keepsakeManifest} from '../src/keepsake-defaults.ts';
@@ -49,7 +49,23 @@ test('fallback cards preserve eligibility, household uniqueness, frozen content 
    assert.equal(new Date(p.international_run_at*1000).toISOString(),'2026-11-30T14:00:00.000Z');
    assert.equal(new Date(p.us_cutoff*1000).toISOString(),'2026-12-07T08:00:00.000Z');
    assert.equal(new Date(p.us_run_at*1000).toISOString(),'2026-12-07T14:00:00.000Z');
-   assert.equal(countryDeadline(p,'IN').closesAt,p.international_cutoff);assert.equal(countryDeadline(p,'NL').closesAt,p.international_cutoff);assert.equal(countryDeadline(p,undefined).closesAt,p.us_cutoff);
+   assert.equal(countryDeadline(p,'IN').closesAt,p.international_cutoff);assert.equal(countryDeadline(p,'NL').closesAt,p.us_cutoff);assert.equal(countryDeadline(p,undefined).closesAt,p.us_cutoff);
+  });
+  await t.test('Netherlands uses the US window without reviving canceled fallback orders',async()=>{
+   await reset();
+   const dutch=await add('dutch','NL');
+   const india=await add('india','IN');
+   await db.prepare('UPDATE card_fallback_policies SET international_cutoff=?1,international_run_at=?1 WHERE year=2026').bind(at-1).run();
+   assert.equal((await giftWindow(env.DB,dutch,at)).closed,false);
+   const eligible=await db.prepare(`SELECT i.id FROM invites i WHERE ${giftReservationOpenSQL}`).all();
+   assert.deepEqual(eligible.results.map(row=>row.id),['dutch']);
+   const sql=await readFile('migrations/0052_netherlands_gift_deadline.sql','utf8');
+   for(const id of [dutch.id,india.id])await db.prepare("INSERT INTO card_fallback_jobs(invitation_id,year,household_key,cutoff_at,run_at,state,reason) VALUES(?1,2026,?2,?3,?3,'skipped','Canceled by owner')").bind(id,JSON.stringify([id]),at-1).run();
+   await db.prepare(sql).run();
+   assert.equal((await giftWindow(env.DB,dutch,at)).closesAt,at+400);
+   assert.equal((await giftWindow(env.DB,india,at)).closed,true);
+   await tickCardFallback(env,at+501);
+   assert.equal(await count('print_orders'),0);
   });
   await t.test('dry run lists custom/default recipients and addresses without creating orders, jobs or proofs',async()=>{
    await reset();await add('india','IN');await add('dutch','NL');await add('us');await add('missing','US',false);
@@ -66,7 +82,8 @@ test('fallback cards preserve eligibility, household uniqueness, frozen content 
     await reset();await add('us');await due();await db.exec('UPDATE editions SET '+change+' WHERE year=2026');await tickCardFallback(env,at);assert.equal(await count('print_orders'),0);assert.equal((await cardFallbackPreview(env,2026,at)).rows[0].decision,'skipped');
    }
   });
-  await t.test('admins can save Pacific last-choice dates without changing contacts, invitations or orders',async()=>{
+  await t.test('admins can save Pacific last-choice dates without changing contacts, invitations or orders',async t=>{
+   t.mock.method(Date,'now',()=>Date.parse('2026-11-28T20:00:00Z'));
    await reset();await add('us');const before=await db.prepare('SELECT * FROM people').all(),invites=await db.prepare('SELECT * FROM invites').all();
    const previousPolicy=await db.prepare('SELECT * FROM card_fallback_policies WHERE year=2026').first<any>();
    const response=await cardFallbackAdminRoute(new Request('https://admin.test',{method:'POST'}),env,'/api/card-fallback/dates',2026,'owner@example.com',async()=>({previousPolicy,internationalLastDay:'2026-11-29',usLastDay:'2026-12-06'}));assert.equal(response?.status,200);
@@ -74,7 +91,8 @@ test('fallback cards preserve eligibility, household uniqueness, frozen content 
    assert.deepEqual((await db.prepare('SELECT * FROM people').all()).results,before.results);assert.deepEqual((await db.prepare('SELECT * FROM invites').all()).results,invites.results);assert.equal(await count('print_orders'),0);assert.equal(await count('card_fallback_jobs'),0);
    await assert.rejects(cardFallbackAdminRoute(new Request('https://admin.test',{method:'POST'}),env,'/api/card-fallback/dates',2026,'angela@example.com',async()=>({previousPolicy,internationalLastDay:'2026-11-28',usLastDay:'2026-12-05'})),/schedule changed/);
   });
-  await t.test('invalid dates, past dates and edits after closure are rejected; retired exclusion controls do nothing',async()=>{
+  await t.test('invalid dates, past dates and edits after closure are rejected; retired exclusion controls do nothing',async t=>{
+   t.mock.method(Date,'now',()=>Date.parse('2026-11-28T20:00:00Z'));
    await reset();await add('us');const previousPolicy=await db.prepare('SELECT * FROM card_fallback_policies WHERE year=2026').first<any>();
    for(const internationalLastDay of ['2026-02-30','2025-11-29','2026-01-01'])await assert.rejects(cardFallbackAdminRoute(new Request('https://admin.test',{method:'POST'}),env,'/api/card-fallback/dates',2026,'owner@example.com',async()=>({previousPolicy,internationalLastDay,usLastDay:'2026-12-06'})));
    await due();await tickCardFallback(env,at);const current=await db.prepare('SELECT * FROM card_fallback_policies WHERE year=2026').first<any>();

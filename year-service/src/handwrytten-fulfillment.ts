@@ -16,7 +16,12 @@ export function checkedBasket(basket:any,expected:{orderId:string;cardId:number;
  if(expected.address){
   const actual=item.address_to?.address1?item.address_to:item.children?.[0]?.address_to;
   const clean=(v:unknown)=>String(v??'').trim().replace(/\s+/g,' ').toUpperCase();
-  for(const [remote,saved] of [['address1','to_address1'],['address2','to_address2'],['city','to_city'],['state','to_state'],['zip','to_zip']])if(!actual||clean(actual[remote])!==clean(expected.address[saved]))throw new PrintProblem(409,'The checkout address does not match the saved gift.');
+  for(const [remote,saved] of [['address1','to_address1'],['address2','to_address2'],['city','to_city'],['state','to_state'],['zip','to_zip']]){
+   const actualValue=clean(actual?.[remote]),savedValue=clean(expected.address[saved]);
+   // Handwrytten returns BLANK when an optional state is omitted.
+   if(actual&&remote==='state'&&actualValue==='BLANK'&&!savedValue)continue;
+   if(!actual||actualValue!==savedValue)throw new PrintProblem(409,'The checkout address does not match the saved gift.');
+  }
  }
  const amounts={card:cents(item.totals?.card),postage:cents(item.totals?.delivery_cost),shipping:cents(item.totals?.shipping),inserts:cents(item.totals?.insert),bundles:0,tax:cents(basket.totals?.tax),subtotal:cents(item.totals?.subtotal),total:cents(basket.totals?.total)};
  if(cents(item.totals?.gift_card)!==0||amounts.inserts!==0||amounts.card+amounts.postage+amounts.shipping!==amounts.subtotal||amounts.subtotal!==cents(basket.totals?.grand_total)||amounts.subtotal+amounts.tax!==amounts.total)throw new PrintProblem(502,'Checkout totals could not be verified.');
