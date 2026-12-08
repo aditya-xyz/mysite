@@ -8,7 +8,7 @@ import {invitationAudience,invitationName,invitationRecipientName,type Invitatio
 import {visiblePhotos,type Published,type Draft} from './edition.ts';
 import {imageDimensions} from './image-dimensions.ts';
 import {digitalPostcard,digitalMailingAllowedSQL} from './digital-postcards.ts';
-export interface PrintEnv {DB:D1Database;MEDIA:R2Bucket;PRINT_PROVIDER?:string;ORDER_MODE?:string;PRINTFUL_ENABLED?:string;PRINTFUL_API_TOKEN?:string;PRINTFUL_STORE_ID?:string;PRINT_ORDER_MODE?:string;HANDWRYTTEN_API_KEY?:string;HANDWRYTTEN_PREVIEWS_ENABLED?:string;LIVE_GIFT_ORDERING?:string;SOCIAL_JOURNAL_ORIGIN?:string;JOURNAL_ORIGIN?:string}
+export interface PrintEnv {DB:D1Database;MEDIA:R2Bucket;PRINT_PROVIDER?:string;ORDER_MODE?:string;PRINTFUL_ENABLED?:string;PRINTFUL_API_TOKEN?:string;PRINTFUL_STORE_ID?:string;PRINT_ORDER_MODE?:string;HANDWRYTTEN_API_KEY?:string;HANDWRYTTEN_AUTOMATIC_CARD_ID?:string;HANDWRYTTEN_PREVIEWS_ENABLED?:string;LIVE_GIFT_ORDERING?:string;SOCIAL_JOURNAL_ORIGIN?:string;JOURNAL_ORIGIN?:string}
 export interface MailingAddress {line1:string;line2:string;city:string;state:string;postalCode:string;country:'US'|'IN'|'NL'}
 export class PrintProblem extends Error {status:number;retryAfter?:number;constructor(status:number,message:string,retryAfter?:number){super(message);this.status=status;this.retryAfter=retryAfter;}}
 export const localPrintProvider=(request:Request,env:PrintEnv)=>env.PRINT_PROVIDER==='local_mock'&&new URL(request.url).protocol==='http:'&&['localhost','127.0.0.1','guest.preview','admin.preview','guest.test','admin.test'].includes(new URL(request.url).hostname);

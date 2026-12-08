@@ -24,6 +24,9 @@ intent. Resetting an allowance does not authorize a second paid gift.
   postcard permission and a complete saved address may receive a default
   Starry Night card. Existing postcard claims and paperless households are
   excluded. Automatic orders wait while the supplier is in Test Mode.
+  Set the Worker secret `HANDWRYTTEN_AUTOMATIC_CARD_ID` to select a saved
+  payment method for automatic live postcards. The worker waits at least a
+  minute after a live postcard payment before starting another automatic one.
 * Mugs: freeze the same version-4 full-wrap PNG used by the prepared mockups,
   never the thumbnail or cutout. Obtain a destination-aware USD estimate, create
   an unconfirmed supplier draft with a unique `external_id`, verify the exact
@@ -36,6 +39,12 @@ supplier ID or the unique client metadata/external ID in the supplier dashboard
 before taking any recovery action. Never reset an allowance merely to retry an
 uncertain paid order. Both suppliers may still require a valid stored payment
 method; readiness checks do not create real purchases.
+
+If Handwrytten explicitly rejects an automatic postcard's card payment, the
+worker waits two minutes and can try the same draft once. It first checks that
+the exact order and basket remain unpaid, with no transaction, applied credit,
+or invoice, and verifies the destination, total, and funding again. A repeated
+rejection or an uncertain outcome stays on hold for reconciliation.
 
 ## Operations
 

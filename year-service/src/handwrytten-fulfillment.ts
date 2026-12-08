@@ -2,9 +2,11 @@ import {livePostcardLimitCents,livePostcardLimitLabel,previousLivePostcardLimitC
 import {isAutomaticPostcard,livePostcardsConfigured} from './live-gifts.ts';
 import {PrintProblem,type PrintEnv} from './printing.ts';
 import {prepareSavedOrderProof} from './handwrytten-previews.ts';
-import {handwryttenBasket,handwryttenTestMutation,handwryttenSender,handwryttenCountry,requireHandwryttenTestMode,handwryttenCheckoutQuote,handwryttenTestOrder,requireHandwryttenLiveMode,handwryttenLiveMutation} from './handwrytten.ts';
+import {handwryttenBasket,handwryttenTestMutation,handwryttenSender,handwryttenCountry,requireHandwryttenTestMode,handwryttenCheckoutQuote,handwryttenTestOrder,requireHandwryttenLiveMode,handwryttenLiveMutation,HandwryttenCardPaymentRejected} from './handwrytten.ts';
 import {now} from './security.ts';
 export const printOrderLimitCents=1000;
+const automaticPaymentRetryDelay=120;
+const automaticPaymentSpacing=60;
 const itemsOf=(basket:any):any[]=>Array.isArray(basket.items)?basket.items:Object.values(basket.items||{});
 function cents(value:unknown){if(!['number','string'].includes(typeof value)||String(value).trim()===''||!Number.isFinite(Number(value))||Number(value)<0)throw new PrintProblem(502,'Checkout pricing is incomplete.');const n=Math.round(Number(value)*100);if(!Number.isSafeInteger(n)||Math.abs(Number(value)*100-n)>.001)throw new PrintProblem(502,'Checkout pricing is invalid.');return n;}
 export function checkedBasket(basket:any,expected:{orderId:string;cardId:number;vendorId?:number;country:string;testMode?:boolean;address?:Record<string,unknown>}){
@@ -34,7 +36,7 @@ export function checkedBasket(basket:any,expected:{orderId:string;cardId:number;
 }
 function verifyAcceptedOrder(accepted:any,expected:{orderId:string;vendorId:number;testMode:boolean;approvedLimit:number}){
  if(!accepted||Number(accepted.id)!==expected.vendorId||accepted.client_metadata!==expected.orderId)return false;
- if(expected.testMode?accepted.status!=='test':!['paid','suspended','pending','processing','sent','completed'].includes(String(accepted.status).toLowerCase()))return false;
+ if(expected.testMode?accepted.status!=='test':!['paid','suspended','pending','processing','sent','complete','completed'].includes(String(accepted.status).toLowerCase()))return false;
  if(Number(accepted.test_mode)!==(expected.testMode?1:0)||Number(accepted.quantity)!==1)return false;
  try{if(cents(accepted.payed)>expected.approvedLimit)return false;}catch{return false;}
  return true;
@@ -43,10 +45,69 @@ function ambiguousOrderMessage(vendorId:number|null|undefined,detail?:string){
  const ref=Number.isSafeInteger(vendorId)&&Number(vendorId)>0?`Handwrytten order #${vendorId}`:'Handwrytten order';
  return `${ref}${detail?`: ${detail}`:' outcome is ambiguous'}. Verify order status, payment, and Handwrytten basket before clearing; it will not be resubmitted automatically.`;
 }
+function rejectedPaymentMessage(vendorId:number){
+ return `Handwrytten rejected card payment for order #${vendorId}. Pixelbook can retry once after checking the original basket and confirming the order is unpaid.`;
+}
 function cleanQuoteForSubmit(quote:any,testMode:boolean){
  const base=quote&&typeof quote==='object'&&!Array.isArray(quote)?{...quote}:{};
  delete base.submitAttempted;
+ delete base.paymentRejectedAt;
+ delete base.paymentRecoveryAttempted;
+ delete base.fundingAtSubmit;
  return JSON.stringify({...base,testMode:typeof base.testMode==='boolean'?base.testMode:testMode,submitted:true});
+}
+function automaticCardId(env:PrintEnv,orderId:string,testMode:boolean){
+ const saved=env.HANDWRYTTEN_AUTOMATIC_CARD_ID;
+ if(testMode||!isAutomaticPostcard(orderId)||saved===undefined)return;
+ const cardId=Number(saved);
+ if(!/^\d+$/.test(saved)||!Number.isSafeInteger(cardId)||cardId<=0)throw new PrintProblem(503,'The saved Handwrytten payment reference is invalid.');
+ return cardId;
+}
+function checkoutRequest(testMode:boolean,priceStructure:Record<string,number>,cardId?:number){
+ return {test_mode:testMode?1:0,check_quantity:true,price_structure:priceStructure,...(cardId?{credit_card_id:cardId}:{})};
+}
+function verifiedUnpaidDraft(order:any,orderId:string,vendorId:number){
+ return Number(order?.id)===vendorId&&order.client_metadata===orderId&&order.status==='basket'
+  && order.test_mode!==null&&Number(order.test_mode)===0&&Number(order.quantity)===1
+  && [0,'0','0.00'].includes(order.payed)&&[0,'0','0.00'].includes(order.used_credit)
+  && order.transaction_id===null&&[false,0,'0'].includes(order.legacy_invoice_exists)&&[0,'0'].includes(order.refund_status);
+}
+async function recoverRejectedAutomaticPayment(env:PrintEnv,owner:string,blocked:any,quote:any,vendorId:number,previous:any){
+ const orderId=blocked.order_id;
+ if(blocked.state!=='unknown'||blocked.order_status!=='unknown'||blocked.live_state!=='unknown'
+  ||!verifiedUnpaidDraft(previous,orderId,vendorId)||quote.paymentRecoveryAttempted
+  ||!Number.isSafeInteger(quote.paymentRejectedAt)||quote.paymentRejectedAt<=0
+  ||quote.paymentRejectedAt+automaticPaymentRetryDelay>now())return false;
+ const payload=JSON.parse(blocked.handwrytten_order_json),address=payload.addresses?.[0];
+ if(payload.addresses?.length!==1||payload.client_metadata!==orderId||!address?.to_country)return false;
+ const testMode=await requireHandwryttenLiveMode(env,orderId,owner);
+ if(testMode)return false;
+ const expected={orderId,cardId:payload.card_id,vendorId,country:address.to_country,testMode,address};
+ const checked=checkedBasket(await handwryttenBasket(env),expected);
+ if(checked.basketId!==blocked.basket_item_id||checked.amounts.total!==quote.amounts?.total
+  ||checked.amounts.total>livePostcardLimitCents
+  ||JSON.stringify(checked.priceStructure)!==JSON.stringify(quote.fundingAtSubmit))return false;
+ const request=checkoutRequest(testMode,checked.priceStructure,automaticCardId(env,orderId,testMode));
+ const [latest,basket]=await Promise.all([handwryttenTestOrder(env,vendorId),handwryttenBasket(env)]);
+ if(!verifiedUnpaidDraft(latest,orderId,vendorId)||JSON.stringify(checkedBasket(basket,expected))!==JSON.stringify(checked))return false;
+ // Claim the single retry before sending. An interrupted retry returns to read-only reconciliation.
+ const at=now();
+ const claimed=await env.DB.prepare(`UPDATE print_orders
+  SET handwrytten_quote_json=json_set(handwrytten_quote_json,'$.paymentRecoveryAttempted',1)
+  WHERE id=?1 AND status='unknown' AND allowance_reset_at IS NULL AND handwrytten_quote_json=?2
+  AND EXISTS(SELECT 1 FROM print_fulfillment_lock WHERE id=1 AND blocked=1 AND owner=?3 AND lease_until>?4)
+  RETURNING id`).bind(orderId,blocked.handwrytten_quote_json,owner,at).first();
+ if(!claimed)return false;
+ try{await handwryttenLiveMutation(env,orderId,'/basket/send',request,owner);}
+ catch(error){
+  if(error instanceof HandwryttenCardPaymentRejected){
+   throw new PrintProblem(409,'Handwrytten rejected the card payment again during the automatic retry');
+  }
+  // A transport or response error can follow a successful payment.
+ }
+ const accepted=await handwryttenTestOrder(env,vendorId);
+ if(!verifyAcceptedOrder(accepted,{orderId,vendorId,testMode,approvedLimit:livePostcardLimitCents}))return false;
+ return recordSubmitted(env,true,owner,orderId,vendorId,testMode,quote);
 }
 async function recordSubmitted(env:PrintEnv,live:boolean,owner:string,orderId:string,vendorId:number,testMode:boolean,quote:any):Promise<boolean>{
  const at=now(),providerId=(testMode?'handwrytten-test-':'handwrytten-live-')+vendorId,savedQuote=cleanQuoteForSubmit(quote,testMode);
@@ -69,13 +130,12 @@ async function markUnknown(env:PrintEnv,live:boolean,owner:string,orderId:string
  ];
  await env.DB.batch(statements);
 }
-// Reconcile any blocked fulfillment lock before picking up another order. Post-send
-// uncertainty only performs a read-only vendor lookup; mutations are never replayed.
+// Reconcile the known vendor order before advancing the shared basket.
 async function reconcileBlockedLock(env:PrintEnv,live:boolean):Promise<'clear'|'blocked'>{
  const lock=await env.DB.prepare('SELECT owner,lease_until,blocked FROM print_fulfillment_lock WHERE id=1').first<{owner:string;lease_until:number;blocked:number}>();
  if(!lock||!lock.blocked)return 'clear';
  const sep=lock.owner.lastIndexOf(':'),orderId=sep>0?lock.owner.slice(0,sep):lock.owner;
- const blocked=await env.DB.prepare(`SELECT f.*,o.status AS order_status,o.provider_id AS order_provider_id,o.handwrytten_quote_json,o.budget_approved_cents${live?',l.state AS live_state':''} FROM print_fulfillment f JOIN print_orders o ON o.id=f.order_id${live?" LEFT JOIN live_gift_orders l ON l.order_id=o.id AND l.kind='postcard'":''} WHERE f.order_id=?1`).bind(orderId).first<any>();
+ const blocked=await env.DB.prepare(`SELECT f.*,o.status AS order_status,o.provider_id AS order_provider_id,o.handwrytten_quote_json,o.handwrytten_order_json,o.budget_approved_cents${live?',l.state AS live_state':''} FROM print_fulfillment f JOIN print_orders o ON o.id=f.order_id${live?" LEFT JOIN live_gift_orders l ON l.order_id=o.id AND l.kind='postcard'":''} WHERE f.order_id=?1`).bind(orderId).first<any>();
  if(!blocked)return 'blocked';
  if(blocked.state==='submitted'&&blocked.order_status==='submitted'&&(!live||blocked.live_state==='submitted')){
   await env.DB.prepare('DELETE FROM print_fulfillment_lock WHERE id=1 AND owner=?1 AND blocked=1').bind(lock.owner).run();
@@ -99,13 +159,18 @@ async function reconcileBlockedLock(env:PrintEnv,live:boolean):Promise<'clear'|'
  const takeover=await env.DB.prepare('UPDATE print_fulfillment_lock SET owner=?1,lease_until=?2 WHERE id=1 AND owner=?3 AND blocked=1 AND lease_until<=?4 RETURNING owner').bind(recoveryOwner,now()+300,lock.owner,now()).first();
  if(!takeover)return 'blocked';
  try{
-  // Reconciliation is read-only and honors the verified limit at submission.
+  // Read through uncertain outcomes first, using the limit verified at submission.
   const submittedLimit=quote?.maxCents===previousLivePostcardLimitCents?previousLivePostcardLimitCents:livePostcardLimitCents;
   const approvedLimit=live?submittedLimit:Math.max(printOrderLimitCents,Number(blocked.budget_approved_cents)||0);
   const accepted=await handwryttenTestOrder(env,vendorId);
   if(!verifyAcceptedOrder(accepted,{orderId,vendorId,testMode:inferredTestMode,approvedLimit})){
+   if(live&&!inferredTestMode&&isAutomaticPostcard(orderId)&&quote?.submitAttempted&&quote.paymentRejectedAt
+    &&await recoverRejectedAutomaticPayment(env,recoveryOwner,blocked,quote,vendorId,accepted))return 'clear';
    const observed=accepted?.status?`observed status "${String(accepted.status)}"`:'order details could not be confirmed';
-   await markUnknown(env,live,recoveryOwner,orderId,ambiguousOrderMessage(vendorId,observed),true);
+   const canRetry=live&&!inferredTestMode&&isAutomaticPostcard(orderId)&&quote?.paymentRejectedAt&&!quote.paymentRecoveryAttempted
+    &&verifiedUnpaidDraft(accepted,orderId,vendorId);
+   const detail=canRetry?rejectedPaymentMessage(vendorId):ambiguousOrderMessage(vendorId,observed);
+   await markUnknown(env,live,recoveryOwner,orderId,detail,true);
    return 'blocked';
   }
   const recorded=await recordSubmitted(env,live,recoveryOwner,orderId,vendorId,inferredTestMode,quote);
@@ -136,6 +201,9 @@ export async function tickPrintFulfillment(env:PrintEnv,preferredId?:string){
  try{
   const current=await env.DB.prepare('SELECT f.state,o.status FROM print_fulfillment f JOIN print_orders o ON o.id=f.order_id WHERE f.order_id=?1').bind(job.order_id).first<any>();
   if(!current||current.status!=='simulated'||!['pending','preparing','staged'].includes(current.state)){canRelease=true;return;}
+  if(live&&isAutomaticPostcard(job.order_id)&&await env.DB.prepare(`SELECT 1 FROM print_fulfillment f
+   JOIN print_orders o ON o.id=f.order_id WHERE f.state='submitted' AND f.updated_at>?1
+   AND o.provider_id LIKE 'handwrytten-live-%' LIMIT 1`).bind(now()-automaticPaymentSpacing).first())return;
   // The supplier account setting determines whether this household checkout is a test.
   const testMode=live?await requireHandwryttenLiveMode(env,job.order_id):(await requireHandwryttenTestMode(env),true);
   if(live&&testMode&&isAutomaticPostcard(job.order_id)){
@@ -143,6 +211,7 @@ export async function tickPrintFulfillment(env:PrintEnv,preferredId?:string){
    await env.DB.prepare("UPDATE print_fulfillment SET state='pending',next_at=?1,updated_at=?2,error=?3 WHERE order_id=?4").bind(at+300,at,'Waiting for Handwrytten Test Mode to be turned off.',job.order_id).run();
    return;
   }
+  const paymentCardId=automaticCardId(env,job.order_id,testMode);
   if(!mutated){
    await env.DB.prepare("UPDATE print_fulfillment SET state='preparing',attempts=attempts+1,updated_at=?1 WHERE order_id=?2").bind(now(),job.order_id).run();
    const proof=await prepareSavedOrderProof(env,job.year,job.order_id);
@@ -182,7 +251,8 @@ export async function tickPrintFulfillment(env:PrintEnv,preferredId?:string){
   // Re-read exact basket identities, total and funding immediately before submission.
   const final=checkedBasket(await handwryttenBasket(env),{orderId:job.order_id,cardId:payload.card_id,vendorId:checked.vendorId,country:country.name,testMode,...(live?{address:payload.addresses[0]}:{})});
   if(JSON.stringify(final)!==JSON.stringify(checked))throw new PrintProblem(409,'Checkout changed before submission.');
-  const atSubmit=now(),attemptQuote=JSON.stringify({...quote,submitAttempted:true});
+  const request=checkoutRequest(testMode,checked.priceStructure,paymentCardId);
+  const atSubmit=now(),attemptQuote=JSON.stringify({...quote,submitAttempted:true,fundingAtSubmit:checked.priceStructure});
   const ready=await env.DB.batch([
    env.DB.prepare("UPDATE print_fulfillment SET state='submitting',updated_at=?1 WHERE order_id=?2 AND state='staged' AND EXISTS(SELECT 1 FROM print_fulfillment_lock WHERE id=1 AND owner=?3 AND blocked=1) RETURNING order_id").bind(atSubmit,job.order_id,owner),
    env.DB.prepare("UPDATE print_orders SET handwrytten_quote_json=?1,updated_at=?2 WHERE id=?3 AND status='simulated' AND EXISTS(SELECT 1 FROM print_fulfillment WHERE order_id=?3 AND state='submitting')").bind(attemptQuote,atSubmit,job.order_id),
@@ -192,9 +262,21 @@ export async function tickPrintFulfillment(env:PrintEnv,preferredId?:string){
   submitting=true;
   // The vendor may accept payment before a response is lost or has an unusual shape.
   // Reconcile the known parent order ID; never repeat the submit call.
-  try{await mutation('/basket/send',{test_mode:testMode?1:0,check_quantity:true,price_structure:checked.priceStructure});}catch{/* Verify the known order record below. */}
+  let paymentRejected=false;
+  try{await mutation('/basket/send',request);}
+  catch(error){
+   if(live&&!testMode&&isAutomaticPostcard(job.order_id)&&error instanceof HandwryttenCardPaymentRejected){
+    paymentRejected=true;
+    await env.DB.prepare(`UPDATE print_orders SET handwrytten_quote_json=json_set(handwrytten_quote_json,'$.paymentRejectedAt',?1)
+     WHERE id=?2 AND status='simulated' AND EXISTS(SELECT 1 FROM print_fulfillment_lock WHERE id=1 AND blocked=1 AND owner=?3)`).bind(now(),job.order_id,owner).run();
+   }
+  }
   const accepted=await handwryttenTestOrder(env,checked.vendorId);
   if(!verifyAcceptedOrder(accepted,{orderId:job.order_id,vendorId:checked.vendorId,testMode,approvedLimit})){
+   if(paymentRejected&&verifiedUnpaidDraft(accepted,job.order_id,checked.vendorId)){
+    await markUnknown(env,live,owner,job.order_id,rejectedPaymentMessage(checked.vendorId),true);
+    return;
+   }
    const observed=accepted?.status?`observed status "${String(accepted.status)}"`:'acceptance could not be confirmed';
    throw new PrintProblem(502,observed);
   }

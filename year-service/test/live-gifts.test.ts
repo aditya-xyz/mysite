@@ -35,6 +35,8 @@ test('scoped live gifts enforce identity, caps, exact artwork and one submission
  const address={line1:'1 Synthetic Lane',line2:'',city:'Testville',state:'CA',postalCode:'90001',country:'US'};
  const calls:string[]=[];let basketState:string|undefined,mug:any=null,mugPayload:any=null,mugCost='19.99',loseConfirm=false,loseCreate=false,costsPending=false,readOnlyOrderToken=false,mode=0,previewTotal=4.86,basket:any[]=[],basketTotal=4.86,postcardAccepted=false,nextVendorId=100,vendorOrders=new Map<number,any>(),placeMetadata:string[]=[],detailIds:number[]=[],postcardDetailsStatus:string|null=null,postcardDetailsError=false,onPostcardDetails:((id:number)=>Promise<void>|void)|null=null;
  const cents=(v:number)=>Math.round(v*100)/100;
+ let postcardRejections=0;
+ const sentCardIds:(number|undefined)[]=[];
  function wrapDb(realDb:any,hooks:{onBatch?:(sqls:string[])=>void;onRun?:(sql:string)=>void}){
   const wrapStmt=(stmt:any,sql:string):any=>({
    bind:(...a:any[])=>wrapStmt(stmt.bind(...a),sql),
@@ -78,7 +80,14 @@ test('scoped live gifts enforce identity, caps, exact artwork and one submission
   if(path.endsWith('/basket/remove')){basket=[];return Response.json({status:'ok'});}
   if(path.endsWith('/basket/send')){
    assert.equal(body.test_mode,mode);assert.ok(body.price_structure.money<=7);assert.equal(basket.length,1);
-   const active=vendorOrders.get(basket[0].id);if(active)active.status=postcardDetailsStatus??(mode===1?'test':'paid');
+   sentCardIds.push(body.credit_card_id);
+   const active=vendorOrders.get(basket[0].id);
+   if(postcardRejections>0){
+    postcardRejections--;
+    Object.assign(active,{status:'basket',payed:0,used_credit:0,transaction_id:null,legacy_invoice_exists:false,refund_status:0});
+    return Response.json({status:'error',httpCode:400,message:"Can't get transaction id with card payment."},{status:400});
+   }
+   if(active)Object.assign(active,{status:postcardDetailsStatus??(mode===1?'test':'paid'),payed:basketTotal});
    postcardAccepted=true;basket=[];return Response.json({status:'ok'});
   }
   if(path.endsWith('/orders/details')){
@@ -91,6 +100,7 @@ test('scoped live gifts enforce identity, caps, exact artwork and one submission
   assert.fail('Unexpected provider request '+path);
  });
  async function reset(){
+  postcardRejections=0;sentCardIds.length=0;
   calls.length=0;basketState=undefined;mug=null;mugPayload=null;mugCost='19.99';loseConfirm=false;loseCreate=false;costsPending=false;readOnlyOrderToken=false;mode=0;previewTotal=4.86;basket=[];basketTotal=4.86;postcardAccepted=false;nextVendorId=100;vendorOrders=new Map();placeMetadata=[];detailIds=[];postcardDetailsStatus=null;postcardDetailsError=false;onPostcardDetails=null;
   await db.exec("DELETE FROM digital_postcards; DELETE FROM live_gift_orders; DELETE FROM live_gift_permissions WHERE invitation_id!='home'; DELETE FROM mug_orders; DELETE FROM print_orders; DELETE FROM print_fulfillment_lock; DELETE FROM handwrytten_previews;");
  }
@@ -307,6 +317,75 @@ test('scoped live gifts enforce identity, caps, exact artwork and one submission
   const seedSecondLivePrint=async()=>{
    await seedPrint(true,'print-live-2','other','proof-2');
   };
+  await t.test('verified card rejection allows one cooled-down retry of the same automatic order',async()=>{
+   await reset();
+   const id='print-fallback-abc',configured={...env,HANDWRYTTEN_AUTOMATIC_CARD_ID:'12345'};
+   await seedPrint(true,id);
+   await seedSecondLivePrint();
+   postcardRejections=1;
+   await tickPrintFulfillment(configured,id);
+   assert.equal(await liveState(id),'unknown');
+   assert.deepEqual(sentCardIds,[12345]);
+   await tickPrintFulfillment(configured);
+   assert.deepEqual(sentCardIds,[12345],'Wait before retrying the rejected payment');
+   await db.prepare("UPDATE print_orders SET handwrytten_quote_json=json_set(handwrytten_quote_json,'$.paymentRejectedAt',unixepoch()-121) WHERE id=?1").bind(id).run();
+   await Promise.all([tickPrintFulfillment(configured),tickPrintFulfillment(configured)]);
+   assert.equal(await liveState(id),'submitted');
+   assert.equal(await liveState('print-live-2'),'submitted');
+   assert.deepEqual(placeMetadata,[id,'print-live-2'],'The retry uses the original Handwrytten draft');
+   assert.deepEqual(sentCardIds,[12345,12345,undefined]);
+  });
+  await t.test('potential payment evidence and a second card rejection cannot trigger another send',async()=>{
+   for(const hasTransaction of [true,false]){
+    await reset();
+    const id='print-fallback-abc';
+    await seedPrint(true,id);
+    await seedSecondLivePrint();
+    postcardRejections=2;
+    await tickPrintFulfillment(env,id);
+    if(hasTransaction)vendorOrders.get(100).transaction_id='synthetic-transaction';
+    await db.prepare("UPDATE print_orders SET handwrytten_quote_json=json_set(handwrytten_quote_json,'$.paymentRejectedAt',unixepoch()-121) WHERE id=?1").bind(id).run();
+    await tickPrintFulfillment(env);
+    await tickPrintFulfillment(env);
+    assert.equal(await liveState(id),'unknown');
+    assert.equal(await liveState('print-live-2'),'pending');
+    assert.equal(sentCardIds.length,hasTransaction?1:2);
+    assert.deepEqual(placeMetadata,[id]);
+   }
+  });
+  await t.test('automatic checkout waits a minute after the most recent live payment',async()=>{
+   await reset();
+   const first='print-fallback-first',second='print-fallback-second';
+   await seedPrint(true,first);
+   await seedPrint(true,second,'other','proof-2');
+   await tickPrintFulfillment(env,first);
+   await tickPrintFulfillment(env,second);
+   assert.deepEqual(placeMetadata,[first]);
+   assert.equal(await liveState(second),'pending');
+   await db.prepare('UPDATE print_fulfillment SET updated_at=unixepoch()-60 WHERE order_id=?1').bind(first).run();
+   await tickPrintFulfillment(env,second);
+   assert.equal(await liveState(second),'submitted');
+   assert.deepEqual(placeMetadata,[first,second]);
+  });
+  await t.test('a lost confirmation after the recovery charge reconciles without another charge',async()=>{
+   await reset();
+   const id='print-fallback-abc';
+   await seedPrint(true,id);
+   postcardRejections=1;
+   await tickPrintFulfillment(env,id);
+   await db.prepare("UPDATE print_orders SET handwrytten_quote_json=json_set(handwrytten_quote_json,'$.paymentRejectedAt',unixepoch()-121) WHERE id=?1").bind(id).run();
+   onPostcardDetails=()=>{
+    if(sentCardIds.length!==2)return;
+    onPostcardDetails=null;
+    throw new TypeError('Response lost after the recovery checkout');
+   };
+   await tickPrintFulfillment(env);
+   assert.equal(await liveState(id),'unknown');
+   await tickPrintFulfillment(env);
+   assert.equal(await liveState(id),'submitted');
+   assert.equal(sentCardIds.length,2);
+   assert.deepEqual(placeMetadata,[id]);
+  });
   await t.test('D1 batch failure after Handwrytten acceptance recovers via read-only lookup and unblocks the next postcard',async()=>{
    await reset();await seedPrint();await seedSecondLivePrint();
    let failSubmitBatch=true;

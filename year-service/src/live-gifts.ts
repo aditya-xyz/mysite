@@ -15,14 +15,17 @@ export async function liveGiftAllowed(env:PrintEnv,invitationId:string,year:numb
  return !!await env.DB.prepare(`SELECT i.id FROM invites i JOIN editions e ON e.year=i.edition_year
   WHERE i.id=?1 AND i.edition_year=?2 AND ${giftInvitationSQL(kind)}`).bind(invitationId,year).first();
 }
-export async function requireLiveGift(env:PrintEnv,orderId:string,kind:LiveGiftKind){
+export async function requireLiveGift(env:PrintEnv,orderId:string,kind:LiveGiftKind,postcardRecoveryOwner?:string){
  if(!(kind==='mug'?liveMugsConfigured(env):livePostcardsConfigured(env)))throw new PrintProblem(403,'Live gift ordering is disabled.');
+ const recovery=!!postcardRecoveryOwner&&kind==='postcard'&&isAutomaticPostcard(orderId);
+ const orderAuthorized=recovery?`o.status='unknown' AND l.state='unknown' AND EXISTS(SELECT 1 FROM print_fulfillment_lock
+  WHERE id=1 AND blocked=1 AND owner=?3 AND lease_until>unixepoch())`:"o.status IN ('simulated','submitted')";
  const intent=await env.DB.prepare(`SELECT l.* FROM live_gift_orders l
   JOIN ${orderTable(kind)} o ON o.id=l.order_id AND o.invitation_id=l.invitation_id AND o.year=l.year
   JOIN invites i ON i.id=l.invitation_id AND i.edition_year=l.year JOIN editions e ON e.year=l.year
-  WHERE l.order_id=?1 AND l.kind=?2 AND o.allowance_reset_at IS NULL AND o.status IN ('simulated','submitted')
+  WHERE l.order_id=?1 AND l.kind=?2 AND o.allowance_reset_at IS NULL AND ${orderAuthorized}
   AND i.person_id=l.${kind}_person_id AND i.member_ids=l.${kind}_member_ids AND ${giftInvitationSQL(kind)}
-  ${kind==='postcard'&&isAutomaticPostcard(orderId)?'AND '+digitalMailingAllowedSQL:''}`).bind(orderId,kind).first<any>();
+  ${kind==='postcard'&&isAutomaticPostcard(orderId)?'AND '+digitalMailingAllowedSQL:''}`).bind(orderId,kind,...(recovery?[postcardRecoveryOwner]:[])).first<any>();
  const legacyPostcard=kind==='postcard'&&intent?.max_cents===previousLivePostcardLimitCents;
  if(!intent||(intent.max_cents!==liveGiftLimit(kind)&&!legacyPostcard))throw new PrintProblem(403,'This household is not enabled for live ordering.');
  return intent;

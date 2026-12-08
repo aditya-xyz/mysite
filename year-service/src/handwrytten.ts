@@ -3,6 +3,9 @@ import type {PrintEnv} from './printing.ts';
 import {imageDimensions} from './image-dimensions.ts';
 import {PrintProblem} from './printing.ts';
 export interface HandwryttenEnv {HANDWRYTTEN_API_KEY?:string;PRINT_ORDER_MODE?:string;LIVE_GIFT_ORDERING?:string}
+export class HandwryttenCardPaymentRejected extends Error {
+ constructor(){super('Handwrytten rejected the card payment.');}
+}
 // Basket mutations require either the existing Test Mode guard or a scoped live checkout intent.
 // /outbound/process is the documented pricing preview, not /outbound/addToBasket.
 const allowed=new Set(['/checkauth/auth','/design/dimensions','/basket/count','/cards/uploadCustomLogo','/cards/createCustomCard','/cards/view','/fonts/list','/profile/listAddresses','/outbound/process','/countries/list','/basket/allNew','/orders/placeBasket','/basket/send','/basket/remove','/orders/details']);
@@ -11,6 +14,10 @@ async function api(env:HandwryttenEnv,path:string,body?:Record<string,unknown>|F
  if(!allowed.has(path.split('?')[0]))throw new PrintProblem(400,'Only Handwrytten diagnostics and card preparation are enabled.');
  const form=body instanceof FormData;
  let response:Response;try{response=await fetch('https://api.handwrytten.com/v2'+path,{method:body?'POST':'GET',headers:{Authorization:env.HANDWRYTTEN_API_KEY,...(body&&!form?{'Content-Type':'application/json'}:{})},...(body?{body:form?body:JSON.stringify(body)}:{}),redirect:'manual',signal:AbortSignal.timeout(20000)});}catch{throw new PrintProblem(503,'Handwrytten is temporarily unavailable.');}
+ if(path==='/basket/send'&&response.status===400){
+  const failure=await response.json().catch(()=>null) as Record<string,unknown>|null;
+  if(failure?.status==='error'&&failure.httpCode===400&&failure.message==="Can't get transaction id with card payment.")throw new HandwryttenCardPaymentRejected();
+ }
  if(!response.ok)throw new PrintProblem(502,'Handwrytten could not complete the preview request.');
  let result:Record<string,any>;try{result=await response.json() as Record<string,any>;}catch{throw new PrintProblem(502,'Handwrytten returned an invalid preview response.');}
  if(!response.ok||String(result.status).toLowerCase()!=='ok')throw new PrintProblem(502,'Handwrytten could not complete the preview request.');
@@ -126,15 +133,15 @@ export async function handwryttenCountry(env:HandwryttenEnv,code:string){
 
 export async function handwryttenTestOrder(env:HandwryttenEnv,id:number){return (await api(env,'/orders/details?id='+id)).order;}
 
-export async function requireHandwryttenLiveMode(env:PrintEnv,orderId:string){
- await requireLiveGift(env,orderId,'postcard');
+export async function requireHandwryttenLiveMode(env:PrintEnv,orderId:string,postcardRecoveryOwner?:string){
+ await requireLiveGift(env,orderId,'postcard',postcardRecoveryOwner);
  if(env.PRINT_ORDER_MODE!=='handwrytten_live')throw new PrintProblem(409,'Postcard ordering is not ready. Nothing was submitted.');
  const mode=Number((await api(env,'/checkauth/auth')).test_mode);
  if(mode!==0&&mode!==1)throw new PrintProblem(502,'Handwrytten did not identify its checkout mode.');
  return mode===1;
 }
-export async function handwryttenLiveMutation(env:PrintEnv,orderId:string,path:'/orders/placeBasket'|'/basket/send'|'/basket/remove',body:Record<string,unknown>){
- const testMode=await requireHandwryttenLiveMode(env,orderId);
+export async function handwryttenLiveMutation(env:PrintEnv,orderId:string,path:'/orders/placeBasket'|'/basket/send'|'/basket/remove',body:Record<string,unknown>,postcardRecoveryOwner?:string){
+ const testMode=await requireHandwryttenLiveMode(env,orderId,postcardRecoveryOwner);
  if(isAutomaticPostcard(orderId)&&testMode&&path!=='/basket/remove')throw new PrintProblem(409,'Automatic mailing is waiting for Handwrytten Test Mode to be turned off.');
  return api(env,path,body);
 }
