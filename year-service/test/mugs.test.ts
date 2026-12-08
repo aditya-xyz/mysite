@@ -46,6 +46,8 @@ test('configured mugs follow draft publication, minimum count, access and deleti
    else await db.exec(sql.replace(/^--.*$/gm,'').replace(/\n/g,' '));
   }
   const expiry=Math.floor(Date.now()/1000)+86400;
+  const setCutoff=(at:number)=>db.prepare('UPDATE card_fallback_policies SET international_cutoff=?1,international_run_at=?1,us_cutoff=?1,us_run_at=?1 WHERE year=2026').bind(at).run();
+  await setCutoff(expiry);
   await db.prepare("INSERT INTO invites(id,token_hash,name,phone,expires_at) VALUES('mug-invite',?1,'Friend','+15555550123',?2)").bind(await digest('a'.repeat(64)),expiry).run();
   await db.prepare("UPDATE people SET name='Verified Recipient',mailing_address=?1 WHERE id='contact-mug-invite'").bind(JSON.stringify({line1:'123 Verified Lane',line2:'',city:'Portland',state:'OR',postalCode:'97201',country:'US'})).run();
   await db.prepare("UPDATE people SET address_verified=1,address_verifier='google',address_verified_at=unixepoch(),address_verified_until=unixepoch()+86400,address_verification_key='mug-address' WHERE id='contact-mug-invite'").run();
@@ -177,6 +179,63 @@ test('configured mugs follow draft publication, minimum count, access and deleti
    const second=(await (await sim('gift/claim',{...payload,requestKey:crypto.randomUUID()})).json() as any).claim;assert.notEqual(second.id,first.id);assert.deepEqual(second.configuration,{style:'color-inside',size:'15oz',color:'dark blue',font:'clean'});
    assert.equal((await admin(resetPath,{orderId:first.id,confirm:true})).status,409);assert.equal((await (await sim('gift/status')).json() as any).claim.id,second.id);
    assert.equal((await admin(resetPath,{orderId:second.id,confirm:true})).status,200);
+  });
+  await t.test('an invite can reopen only mugs after the cutoff',async()=>{
+   await db.prepare(`INSERT INTO people(id,name,phone,mailing_address,address_verified,address_verifier,address_verified_at,address_verified_until,address_verification_key)
+    SELECT 'late-mug-contact','Late Recipient','+15555550125',mailing_address,address_verified,address_verifier,address_verified_at,address_verified_until,address_verification_key
+    FROM people WHERE id='contact-mug-invite'`).run();
+   const created=await admin('invitations',{personId:'late-mug-contact',allowMug:true,allowPrint:true});
+   assert.equal(created.status,201,await created.clone().text());
+   const {id}=await created.json() as {id:string};
+   const lateSession='f'.repeat(64);
+   await db.prepare('INSERT INTO sessions(token_hash,invite_id,expires_at) VALUES(?1,?2,?3)').bind(await digest(lateSession),id,expiry).run();
+   const details='invitations/'+id+'/details';
+   const readInvite=async()=>(await (await admin('state')).json() as any).people.find((invite:any)=>invite.id===id);
+   const saveExemption=async(mugCutoffExempt:boolean,allowMug=true)=>{
+    const {version,person_id,memberIds}=await readInvite();
+    const response=await admin(details,{version,verificationContactId:person_id,memberIds,allowMug,allowPrint:true,mugCutoffExempt});
+    assert.equal(response.status,200,await response.clone().text());
+   };
+   const payload={addressVersion:1,designId:'mug-0',requestKey:crypto.randomUUID()};
+   const sim=(path:string,method='GET',body?:unknown)=>mf.dispatchFetch('https://sim.test/api/'+path,{
+    method,headers:{Origin:'https://sim.test',Cookie:'__Host-year_session='+lateSession,'Content-Type':'application/json'},
+    ...(body===undefined?{}:{body:JSON.stringify(body)})
+   });
+   await db.prepare('UPDATE editions SET allow_print_orders=1 WHERE year=2026').run();
+   await setCutoff(expiry-86401);
+   try{
+    assert.equal((await readInvite()).mug_cutoff_exempt,0);
+    assert.equal((await sim('gift/claim','POST',payload)).status,403);
+    await saveExemption(true,false);
+    assert.equal((await sim('gift/claim','POST',payload)).status,403,'The exception requires mug permission');
+    await saveExemption(true);
+    assert.equal((await readInvite()).mug_cutoff_exempt,1);
+    const journal=await (await sim('journal')).json() as any;
+    assert.equal(journal.giftWindow.closed,true);
+    assert.equal(journal.giftWindow.mugCutoffExempt,true);
+    assert.equal(journal.gift.orderingEnabled,true);
+    assert.equal(journal.keepsake.enabled,false);
+    const preview=await (await admin('recipient-preview/journal?invitation='+id)).json() as any;
+    assert.equal(preview.gift.enabled,true);
+    assert.equal(preview.keepsake.enabled,false);
+    const mailed=await sim('print/orders','POST');
+    assert.equal(mailed.status,409);
+    assert.match(await mailed.text(),/deadline has passed/);
+    const digital=await sim('print/digital','POST');
+    assert.equal(digital.status,403);
+    assert.match(await digital.text(),/deadline has passed/);
+    const response=await sim('gift/claim','POST',payload);
+    assert.equal(response.status,200,await response.clone().text());
+    const {claim}=await response.json() as any;
+    const repeated=await (await sim('gift/claim','POST',{...payload,requestKey:crypto.randomUUID()})).json() as any;
+    assert.equal(repeated.claim.id,claim.id);
+    await saveExemption(false);
+    assert.equal((await (await sim('gift/status')).json() as any).eligible,false);
+    assert.equal((await admin('invitations/'+id+'/reset-mug-allowance',{orderId:claim.id,confirm:true})).status,200);
+   }finally{
+    await setCutoff(expiry);
+    await db.prepare('UPDATE editions SET allow_print_orders=0 WHERE year=2026').run();
+   }
   });
   await t.test('budget-filtered mug claims need no address estimate and only save simulated orders',async()=>{
    const live=(path:string,data?:unknown,auth=true)=>mf.dispatchFetch('https://priced.test/api/gift/'+path,{method:data===undefined?'GET':'POST',headers:{Origin:'https://priced.test',...(auth?{Cookie:'__Host-year_session='+raw}:{}),'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})});

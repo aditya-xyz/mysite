@@ -61,6 +61,7 @@ test('local print ordering is gated, atomic, private, and preserves submitted sn
     await db.batch((await readFile("migrations/0049_invitation_return_visits.sql","utf8")).trim().split("\n").map(sql=>db.prepare(sql)));
     await db.batch((await readFile("migrations/0050_invitation_activity.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
     await db.batch((await readFile("migrations/0051_return_visit_device.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
+    await db.exec(await readFile('migrations/0053_mug_cutoff_exemption.sql','utf8'));
   const expires=Math.floor(Date.now()/1000)+86400,session='c'.repeat(64);
   await db.prepare("INSERT INTO people(id,name,phone) VALUES('contact','Test Recipient','+15555550100'),('partner','Test Partner',NULL)").run();
   await db.prepare("INSERT INTO invites(id,person_id,token_hash,name,phone,expires_at,member_ids) VALUES('invite','contact',?1,'Test Recipient','+15555550100',?2,?3)").bind(await digest('a'.repeat(64)),expires,JSON.stringify(['contact','partner'])).run();

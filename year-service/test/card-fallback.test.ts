@@ -195,7 +195,11 @@ test('fallback cards preserve eligibility, household uniqueness, frozen content 
    assert.equal((await printStatus(request,env,invite)).canOrder,false);await assert.rejects(createPrintOrder(request,env,invite),/deadline/);
    assert.equal((await mugStatus(request,env,invite)).eligible,false);await assert.rejects(createMugOrder(request,env,invite,{}),/not enabled/);await assert.rejects(mugQuote(request,env,invite,{}),/not enabled/);
    assert.equal((await keepsakeManifest(env,invite,3)).enabled,false);
-   assert.equal(giftMarkup({giftWindow:{closed:true},keepsake:{enabled:true},gift:{enabled:true,designs:[]}}),'');
+   const gifts={keepsake:{enabled:true},gift:{enabled:true,designs:[1,2,3,4].map(id=>({id,src:'/mugs/'+id}))}};
+   assert.equal(giftMarkup({...gifts,giftWindow:{closed:true}}),'');
+   const exemptMarkup=giftMarkup({...gifts,giftWindow:{closed:true,mugCutoffExempt:true}});
+   assert.match(exemptMarkup,/id="pb-gift"/);
+   assert.doesNotMatch(exemptMarkup,/id="pb-postcard"/);
   });
   await t.test('admin dry run is read-only and safe retries cannot re-send submitted/unknown orders',async()=>{
    await reset();await add('us');const schedule=await cardFallbackAdminRoute(new Request('https://admin.test/api/editions/2026/card-fallback/schedule'),env,'/api/card-fallback/schedule',2026,'owner@example.com',async()=>({}));const config=await schedule?.json() as any;assert.equal(config.policy.year,2026);assert.equal(config.policyEditable,true);assert.equal(Object.hasOwn(config,'rows'),false);const response=await cardFallbackAdminRoute(new Request('https://admin.test/api/editions/2026/card-fallback'),env,'/api/card-fallback',2026,'owner@example.com',async()=>({}));assert.equal(response?.status,200);assert.equal(await count('card_fallback_jobs'),0);assert.equal(await count('print_orders'),0);

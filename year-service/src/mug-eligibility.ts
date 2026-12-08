@@ -5,9 +5,9 @@ import {publishedMugs,type Published} from './edition.ts';
 import type {InvitationAudience} from './invitations.ts';
 
 export async function mugAllowed(env:PrintEnv,invite:InvitationAudience,knownWindow?:Awaited<ReturnType<typeof giftWindow>>){
- if((knownWindow||await giftWindow(env.DB,invite)).closed)return false;
- const row=await env.DB.prepare('SELECT i.allow_mug,e.allow_mug_orders FROM invites i JOIN editions e ON e.year=i.edition_year WHERE i.id=?1 AND i.edition_year=?2').bind(invite.id,invite.edition_year).first<{allow_mug:number;allow_mug_orders:number}>();
- return row?.allow_mug===1&&(liveMugsConfigured(env)||row.allow_mug_orders===1);
+ const row=await env.DB.prepare('SELECT i.allow_mug,i.mug_cutoff_exempt,e.allow_mug_orders FROM invites i JOIN editions e ON e.year=i.edition_year WHERE i.id=?1 AND i.edition_year=?2').bind(invite.id,invite.edition_year).first<{allow_mug:number;mug_cutoff_exempt:number;allow_mug_orders:number}>();
+ if(row?.allow_mug!==1||(!liveMugsConfigured(env)&&row.allow_mug_orders!==1))return false;
+ return row.mug_cutoff_exempt===1||!(knownWindow||await giftWindow(env.DB,invite)).closed;
 }
 
 export async function mugOrderEligible(request:Request,env:PrintEnv,invite:InvitationAudience,knownWindow?:Awaited<ReturnType<typeof giftWindow>>,knownEdition?:{published_json?:string|null;is_active?:number}|null){

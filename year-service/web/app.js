@@ -11,7 +11,7 @@ import {installFocusModality} from './focus.js';
 import {installButtonPressFeedback} from './buttons.js';
 installFocusModality();
 installButtonPressFeedback();
-import {openingMarkup,sectionHeading,giftMarkup,footerMarkup} from './pixelbook.js';
+import {openingMarkup,sectionHeading,giftMarkup,footerMarkup,householdGiftLine} from './pixelbook.js';
 import {mountPixelGift} from './pixelbook-gift.js';
 import {mountScrapbookMotion} from './scrapbook-motion.js';
 import {mountKeepsake} from './keepsake.js';
@@ -183,9 +183,18 @@ function showJournal(verified=false) {
     sessionImages.bind(mug,{eager:true});
     scrapbookMotion.revealGiftNow(mug);
   });
-  stopGiftDeadline=!journal.giftWindow?.closed&&app.querySelector('.pb-presents')?watchGiftDeadline(journal.giftWindow,()=>{
-    pixelGift?.destroy();app.querySelector('#pb-gift')?.remove();app.querySelector('.pb-gift-postscript')?.remove();
-    if(!keepsake?.hasSavedPostcard?.()){keepsake?.destroy();app.querySelector('.pb-presents')?.remove();}
+  stopGiftDeadline=!journal.giftWindow?.closed&&app.querySelector('.pb-presents')?watchGiftDeadline(journal.giftWindow,deadline=>{
+    if(!deadline.mugCutoffExempt){
+      pixelGift?.destroy();app.querySelector('#pb-gift')?.remove();
+    }
+    if(!keepsake?.hasSavedPostcard?.()){
+      keepsake?.destroy();app.querySelector('#pb-postcard')?.remove();
+    }
+    const mug=app.querySelector('#pb-gift'),postcard=app.querySelector('#pb-postcard');
+    if(!mug)app.querySelector('.pb-gift-postscript')?.remove();
+    if(!mug&&!postcard)app.querySelector('.pb-presents')?.remove();
+    const budget=app.querySelector('.pb-presents-budget');
+    if(budget&&(!mug||!postcard))budget.textContent=householdGiftLine;
   },{refresh:()=>api('gift/deadline')}):null;
   window.scrollTo(0,0);
   journalShown=true;

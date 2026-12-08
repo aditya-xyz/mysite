@@ -51,6 +51,7 @@ test("private admin authentication, drafts, publishing, uploads, and recipient i
     await db.batch((await readFile("migrations/0049_invitation_return_visits.sql","utf8")).trim().split("\n").map(sql=>db.prepare(sql)));
     await db.batch((await readFile("migrations/0050_invitation_activity.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
     await db.batch((await readFile("migrations/0051_return_visit_device.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
+    await db.exec(await readFile('migrations/0053_mug_cutoff_exemption.sql','utf8'));
     const expires=Math.floor(Date.now()/1000)+86400;
     await db.prepare("INSERT INTO invites(id,token_hash,name,phone,expires_at) VALUES('angela',?1,'Angela','+15555550101',?2)").bind(await digest("a".repeat(64)),expires).run();
     let assertion=await signed();

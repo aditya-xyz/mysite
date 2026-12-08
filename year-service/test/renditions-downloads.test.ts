@@ -47,6 +47,7 @@ test('separate photo renditions and persistent original-download limits',async t
     await db.batch((await readFile("migrations/0049_invitation_return_visits.sql","utf8")).trim().split("\n").map(sql=>db.prepare(sql)));
     await db.batch((await readFile("migrations/0050_invitation_activity.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
     await db.batch((await readFile("migrations/0051_return_visit_device.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
+    await db.exec(await readFile('migrations/0053_mug_cutoff_exemption.sql','utf8'));
     const expiry=Math.floor(Date.now()/1000)+86400;
     const contact=async(name:string,phone?:string)=>(await (await req('contacts',{name,phone})).json() as {person:{id:string}}).person.id;
     const ben=await contact('Ben','+15555550110'),jerry=await contact('Jerry');

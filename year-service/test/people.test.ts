@@ -71,6 +71,7 @@ test('persistent people, migration compatibility, and explicit scrapbook invitat
     await db.batch((await readFile("migrations/0049_invitation_return_visits.sql","utf8")).trim().split("\n").map(sql=>db.prepare(sql)));
     await db.batch((await readFile("migrations/0050_invitation_activity.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
     await db.batch((await readFile("migrations/0051_return_visit_device.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
+    await migrate('0053_mug_cutoff_exemption.sql');
     let oldPerson='',newPerson='',version=1,inviteId='',newRaw='';
     await t.test('migration links existing invitations without changing tokens, sessions, or manifests',async()=>{
       const contacts=await (await req('contacts')).json() as {people:{id:string;name:string;version:number}[]};
@@ -107,9 +108,13 @@ test('persistent people, migration compatibility, and explicit scrapbook invitat
       const result=await created.json() as {id:string;url:string};inviteId=result.id;newRaw=result.url.split('#')[1];
       const record=(await db.prepare('SELECT person_id,token_hash FROM invites WHERE id=?').bind(inviteId).first<{person_id:string;token_hash:string}>())!;
       assert.equal(record.person_id,newPerson);assert.equal(record.token_hash,await digest(newRaw));
+      assert.equal((await db.prepare('SELECT mug_cutoff_exempt FROM invites WHERE id=?1').bind(inviteId).first<any>()).mug_cutoff_exempt,0);
       assert.equal((await req('editions/2026/invitations',{personId:newPerson})).status,409);
       assert.equal((await db.prepare('SELECT token_hash FROM invites WHERE id=?').bind(inviteId).first<{token_hash:string}>())!.token_hash,record.token_hash);
-      assert.equal((await req('editions/2027/invitations',{personId:newPerson})).status,201);
+      const nextEdition=await req('editions/2027/invitations',{personId:newPerson,allowMug:true,mugCutoffExempt:true});
+      assert.equal(nextEdition.status,201);
+      const {id:nextInvite}=await nextEdition.json() as {id:string};
+      assert.equal((await db.prepare('SELECT mug_cutoff_exempt FROM invites WHERE id=?1').bind(nextInvite).first<any>()).mug_cutoff_exempt,1);
       assert.equal((await req('editions/2026/invitations',{personId:'missing'})).status,404);
       assert.equal((await db.prepare('SELECT count(*) n FROM sessions').first<{n:number}>())!.n,2);
     });

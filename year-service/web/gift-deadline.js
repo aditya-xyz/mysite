@@ -5,7 +5,7 @@ export function watchGiftDeadline(window,onClose,{now=()=>Date.now(),schedule=se
  const check=()=>{
   cancel(timer);if(closed)return;
   const remaining=current.closesAt*1000-now();
-  if(current.closed||remaining<=0){closed=true;stopRepeat(poll);onClose();return;}
+  if(current.closed||remaining<=0){closed=true;stopRepeat(poll);onClose(current);return;}
   timer=schedule(refreshAndCheck,Math.min(remaining,2147483647));
  };
  const refreshAndCheck=async()=>{

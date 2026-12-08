@@ -11,6 +11,10 @@ test('admin recipient preview is country-aware and never saves contacts, session
   for(const f of (await readdir('migrations')).filter(f=>f.endsWith('.sql')).sort()){
    const sql=await readFile('migrations/'+f,'utf8');if(sql.includes('--> statement-breakpoint'))await DB.batch(sql.split('--> statement-breakpoint').map(s=>DB.prepare(s)));else await DB.exec(sql.replace(/^--.*$/gm,'').replace(/\n/g,' '));
   }
+  await DB.prepare(`UPDATE card_fallback_policies
+   SET international_cutoff=unixepoch()+86400,international_run_at=unixepoch()+108000,
+       us_cutoff=unixepoch()+86400,us_run_at=unixepoch()+108000
+   WHERE year=2026`).run();
   await DB.prepare("INSERT INTO people(id,name,version) VALUES('preview-person','Preview friend',1)").run();
   await DB.prepare("INSERT INTO invites(id,person_id,member_ids,name,phone,token_hash,edition_year,expires_at,allow_mug,allow_print) VALUES('preview-invite','preview-person','[\"preview-person\"]','Friend','+15555550111',?1,2026,unixepoch()+86400,1,1)").bind('a'.repeat(64)).run();
   await DB.prepare('UPDATE editions SET allow_mug_orders=1,allow_print_orders=1 WHERE year=2026').run();

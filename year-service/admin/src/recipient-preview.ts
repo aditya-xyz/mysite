@@ -22,7 +22,7 @@ export async function recipientPreviewRoute(request:Request,env:AddressEnv,year:
  const base=`/api/editions/${year}/recipient-preview/`,query=url.search;
  const defaults=await keepsakeDefault(env,year);
  const window=invite?await giftWindow(env.DB,invite):{closed:false,closesAt:null,runAt:null};
- const canMug=!window.closed&&!!invite?.allow_mug&&(liveMugsConfigured(env)||!!edition?.allow_mug_orders);
+ const canMug=(!window.closed||invite?.mug_cutoff_exempt===1)&&!!invite?.allow_mug&&(liveMugsConfigured(env)||!!edition?.allow_mug_orders);
  const canPrint=!window.closed&&!!(invite?.allow_print&&(livePostcardsConfigured(env)||edition?.allow_print_orders)&&defaults);
  const savedDigital=canPrint&&invite&&['journal','print/status'].includes(action)?await digitalPostcard(env.DB,invite):null;
  if(request.method==='GET'){
