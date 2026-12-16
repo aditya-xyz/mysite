@@ -78,6 +78,12 @@ verified on November 9, 2026, including the Access redirect and the signed-in
 dashboard. The public website remains hosted on Netlify. The protected
 workers.dev admin URL remains a fallback.
 
+## Public Supercharging Passport
+
+The [2021 Supercharging Passport](https://charging.adityapatil.xyz/) is a separate
+Cloudflare Worker. See [charging/README.md](charging/README.md) for local build
+and deployment instructions.
+
 ## Browser color schemes
 
 The HTML declares `color-scheme: light dark` before React loads so Safari can

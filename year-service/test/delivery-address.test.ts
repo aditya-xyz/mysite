@@ -111,11 +111,14 @@ test('guest delivery names all invitation members while verifying and saving onl
    await db.prepare("DELETE FROM print_orders WHERE id='print-1'").run();
   });
 
-  await t.test('mug-only guest can verify, edit, and confirm an existing address, then loses access after claiming',async()=>{
+  await t.test('a late mug invite can verify, edit, and confirm an address until the mug is claimed',async()=>{
    await db.prepare("DELETE FROM rate_limits WHERE key LIKE 'delivery:%'").run();
    await db.prepare("UPDATE editions SET allow_print_orders=0,allow_mug_orders=1 WHERE year=2026").run();
-   await db.prepare("UPDATE invites SET allow_print=0,allow_mug=1,print_address_key=NULL WHERE id='invite'").run();
-   const initial=await (await api()).json() as any;
+   await db.prepare("UPDATE invites SET allow_print=0,allow_mug=1,mug_cutoff_exempt=1,print_address_key=NULL WHERE id='invite'").run();
+   await db.prepare('UPDATE card_fallback_policies SET us_cutoff=unixepoch()-60,us_run_at=unixepoch()-30 WHERE year=2026').run();
+   const addressResponse=await api();
+   assert.equal(addressResponse.status,200,await addressResponse.clone().text());
+   const initial=await addressResponse.json() as any;
    assert.equal(initial.verified,false);
    assert.equal((await api('autocomplete',{version:initial.version,sessionToken:'session-token-123456',input:'123 Verified'})).status,200);
    const verifyMug=await (await api('verify',{version:initial.version,address:canonical})).json() as any;
@@ -131,12 +134,14 @@ test('guest delivery names all invitation members while verifying and saving onl
    assert.equal((await api('confirm',{version:savedMug.version+2})).status,200);
 
    await db.prepare('UPDATE editions SET published_json=?1 WHERE year=2026').bind(JSON.stringify({authors:'Pixel',photos:[],printNote:'With love from Pixel',mugDesigns:[0,1,2].map(n=>({id:`mug-${n}`,caption:`caption ${n}`,alt:`alt ${n}`,preview_key:`mug-${n}.jpg`,cutoutVersion:cutout}))})).run();
-   await expectAllDenied(403,/not available/);
+   await expectAllDenied(403,/deadline/);
    await db.prepare('UPDATE editions SET published_json=?1 WHERE year=2026').bind(fullPublished).run();
 
    await db.prepare("INSERT INTO mug_orders(id,invitation_id,year,request_key,status,design_id,caption,alt,artwork_key,address_json,recipient_name,save_address,published_version) VALUES('mug-1','invite',2026,'mug-req-1','simulated','mug-0','caption 0','alt 0','mug.png','{}','Household',1,1)").run();
-   await expectAllDenied(403,/not available/);
+   await expectAllDenied(403,/deadline/);
    await db.prepare("DELETE FROM mug_orders WHERE id='mug-1'").run();
+   await db.prepare("UPDATE invites SET mug_cutoff_exempt=0 WHERE id='invite'").run();
+   await db.prepare('UPDATE card_fallback_policies SET us_cutoff=unixepoch()+86400,us_run_at=unixepoch()+90000 WHERE year=2026').run();
   });
 
   await t.test('guests with neither gift enabled are blocked before provider calls or writes',async()=>{

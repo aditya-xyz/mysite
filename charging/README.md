@@ -1,0 +1,57 @@
+# 2021 Supercharging Passport
+
+[charging.adityapatil.xyz](https://charging.adityapatil.xyz/) serves a personal
+charging passport on the `charging-passport` Cloudflare Worker. The React,
+TypeScript, Vite, and MapLibre GL JS app bundles its basemap, glyphs, and data
+at build time and requires no backend.
+
+The replay moves quickly through quiet stretches, holds longer on event days,
+and pulses the active station pins. It honors the OS reduced-motion setting.
+**Export PNG** creates a 2,000 × 1,620 full-year image.
+
+## Build with local data
+
+This repository contains the application source, public basemap, and importer.
+The detailed charging dataset and reviewed invoice-to-station crosswalk are
+local build inputs. Keep `src/data.json` and `scripts/station-crosswalk.json` out
+of Git. Copy them from your local passport workspace into this directory to
+build the same passport.
+
+With Node.js 22 or newer, run these commands from `charging/`.
+
+```sh
+npm ci
+npm run dev
+npm run build
+```
+
+Vite binds to loopback for local development. With Wrangler authenticated to
+the Cloudflare account that owns the domain, run `npx wrangler deploy` after
+building to publish the static `dist` directory to the Worker.
+
+## Import a Tesla archive
+
+The importer requires macOS PDFKit, Python 3.9 or newer, and the reviewed
+local station crosswalk. Download the public
+[Supercharge.info station catalog](https://supercharge.info/service/supercharge/allSites)
+and save it as JSON. Then run:
+
+```sh
+python3 scripts/prepare.py "/path/to/Tesla archive" "/path/to/allSites.json"
+```
+
+Invoice IDs deduplicate the charging PDFs. Invoice event dates support the
+map, visits, and aggregate costs. UTC CSV start timestamps support the
+session, energy, and duration totals. Estimated links compare either UTC or
+station-local dates and require a unique match within the importer’s energy
+or duration tolerance. Invoice totals and telemetry totals retain their
+individual source coverage. Session-level miles added are unavailable.
+
+The raw archive contains account and vehicle identifiers. The importer emits
+only the historical charging fields used by the app. Deployments built with
+the full dataset expose those charging fields to visitors.
+
+Map data comes from [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/)
+and [Supercharge.info](https://supercharge.info/data), with
+[OpenMapTiles Open Sans glyphs](https://fonts.openmaptiles.org/).
+This design draws on [Tesla’s 2026 Passport](https://www.tesla.com/support/tesla-app/2026-passport).

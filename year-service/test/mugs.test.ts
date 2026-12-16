@@ -224,7 +224,12 @@ test('configured mugs follow draft publication, minimum count, access and deleti
     const digital=await sim('print/digital','POST');
     assert.equal(digital.status,403);
     assert.match(await digital.text(),/deadline has passed/);
-    const response=await sim('gift/claim','POST',payload);
+    const address=await sim('delivery-address');
+    assert.equal(address.status,200,await address.clone().text());
+    const {verified,version:addressVersion}=await address.json() as any;
+    assert.equal(verified,true);
+    assert.equal((await sim('delivery-address/confirm','POST',{version:addressVersion})).status,200);
+    const response=await sim('gift/claim','POST',{...payload,addressVersion});
     assert.equal(response.status,200,await response.clone().text());
     const {claim}=await response.json() as any;
     const repeated=await (await sim('gift/claim','POST',{...payload,requestKey:crypto.randomUUID()})).json() as any;

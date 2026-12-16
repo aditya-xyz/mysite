@@ -1,0 +1,13 @@
+{
+  "name": "charging-passport",
+  "compatibility_date": "2026-12-16",
+  "assets": {
+    "directory": "./dist"
+  },
+  "routes": [
+    {
+      "pattern": "charging.adityapatil.xyz",
+      "custom_domain": true
+    }
+  ]
+}
