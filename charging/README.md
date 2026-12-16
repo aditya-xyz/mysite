@@ -55,3 +55,19 @@ Map data comes from [Natural Earth](https://www.naturalearthdata.com/about/terms
 and [Supercharge.info](https://supercharge.info/data), with
 [OpenMapTiles Open Sans glyphs](https://fonts.openmaptiles.org/).
 This design draws on [Tesla’s 2026 Passport](https://www.tesla.com/support/tesla-app/2026-passport).
+
+## Offline mileage estimates
+
+Before development or a production build, `scripts/journeys.mjs` caches the
+paths and cumulative miles in Git-ignored `src/journeys.json`. The cache
+refreshes when the dataset, road file or generator changes. No station data
+is sent to a routing service.
+
+The replay follows invoice order, including on days when exact visit order
+is unknown. Consecutive visits at the same station add zero. The estimator
+uses the shortest undirected path on the simplified Natural Earth roads,
+bridging endpoint gaps under 3 miles and connecting stations to road
+segments within 12 miles. It falls back to straight-line distance for
+missing connections or paths exceeding 1.65 times the direct distance.
+This approximates travel between charging stops only. The archive contains
+neither a recorded driving route nor a measurement of range added.

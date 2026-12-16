@@ -7,3 +7,4 @@ dist/
 __pycache__/
 /src/data.json
 /scripts/station-crosswalk.json
+/src/journeys.json

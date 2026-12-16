@@ -1,3 +1,4 @@
+import journeys from './journeys.json';
 import archive from './data.json';
 
 export type Station = Omit<(typeof archive.stations)[number], 'coordinates'> & { coordinates: [number, number] };
@@ -34,9 +35,13 @@ export const months = Array.from({length:12}, (_, index) => {
     wh:sum(sessions,row=>row.wh), seconds:sum(sessions,row=>row.seconds)
   };
 });
+export const legs = journeys.legs;
+export const roadCount = legs.filter(leg=>leg.road).length;
+export const directCount = legs.filter(leg=>!leg.road && leg.miles>0).length;
+export const estimatedMiles = legs[legs.length-1].distances.slice(-1)[0];
 export const passportStats = [
   {label:'Unique Superchargers', value:String(stations.length), unit:'', scope:'Invoice locations'},
   {label:'Supercharger Sessions', value:String(telemetry.length), unit:'', scope:'Recorded in telemetry'},
   {label:'Total Charged', value:(chargedWh / 1e6).toFixed(2), unit:'MWh', scope:'Recorded in telemetry'},
-  {label:'Total Miles Added', value:'—', unit:'', scope:'Unavailable in archive'},
+  {label:'Miles Driven', value:number(estimatedMiles), unit:'', scope:'Estimated between stops'},
 ];
