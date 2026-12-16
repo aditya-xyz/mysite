@@ -1,6 +1,6 @@
 import maplibregl, {type Map as GLMap, type StyleSpecification, type GeoJSONSource} from 'maplibre-gl';
 import type {FeatureCollection,Point} from 'geojson';
-import {legs, stations, favorite, invoices, passportStats, states, type Invoice} from './model';
+import {autopilotStat, legs, stations, favorite, invoices, passportStats, states, type Invoice} from './model';
 
 const stopCities = [...new Set(stations.map(site=>site.name.split(',')[0]))];
 // At overview zooms, keep labels on the coast and in Texas facing inward.
@@ -96,12 +96,12 @@ function setTrail(map:GLMap, count:number) {
 }
 
 // Replay the cached paths at a constant speed within each invoice day.
-export function showJourney(map: GLMap, visible:Invoice[], active:Set<number>, duration:number, full:boolean, onMiles:(miles:number)=>void) {
+export function showJourney(map: GLMap, visible:Invoice[], active:Set<number>, duration:number, full:boolean, onProgress:(progress:number)=>void) {
   const source = map.getSource('journey') as GeoJSONSource;
   if (!visible.length || full) {
     setTrail(map,full ? legs.length : 0);
     source.setData({type:'FeatureCollection',features:[]});
-    onMiles(0);
+    onProgress(1);
     fit(map);
     return;
   }
@@ -132,7 +132,7 @@ export function showJourney(map: GLMap, visible:Invoice[], active:Set<number>, d
     const t = duration ? Math.min(1,elapsed/duration) : 1;
     const progress = Math.min(1,t/.78);
     const distance = progress===1 ? distances[distances.length-1] : origin + length*progress;
-    onMiles(Math.round(distance));
+    onProgress(progress);
     let index = 0;
     while(index+1<points.length && distances[index+1]<=distance) index++;
     const path = points.slice(0,index+1);
@@ -232,8 +232,8 @@ export async function exportPassport() {
       ctx.fillStyle=color;ctx.font=font;ctx.fillText(value,x,y);
     };
     write('2021  /  SUPERCHARGING PASSPORT',58,61,'600 16px Asap, system-ui','#ff626b');
-    passportStats.forEach((stat,index) => {
-      const x = index % 2 === 0 ? 58 : 566;
+    [...passportStats,autopilotStat].forEach((stat,index) => {
+      const x = [58,566,58,363,665][index];
       const y = index < 2 ? 100 : 661;
       write(stat.label,x,y,'500 18px Asap, system-ui','#a7a7ae');
       write(stat.value,x,y+54,'650 57px Asap, system-ui','#f9f9f9');

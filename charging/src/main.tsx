@@ -7,7 +7,7 @@ import {showJourney,fit,makeMap,updateStops,exportPassport} from './map';
 import {nextBeat,replayEnd} from './replay';
 import {
   stations, siteById, invoices, invoiceGroups, telemetry, audit, favorite, states, months, passportStats,
-  roadCount, directCount, matched, ambiguous, billedCents, chargedWh, elapsed, sum, money, number, duration, dayOf, isoDay, dateLabel,
+  driving, autopilotStat, tripPeriod, roadCount, directCount, matched, ambiguous, billedCents, chargedWh, elapsed, sum, money, number, duration, dayOf, isoDay, dateLabel,
   type Invoice
 } from './model';
 
@@ -56,7 +56,7 @@ function StationDetails({id,visible,onClose}:{id:number,visible:Invoice[],onClos
   </aside>;
 }
 
-function PassportMap({onMiles,day,playing,visible,active,selected,onSelect}:{onMiles:(miles:number)=>void,day:number,playing:boolean,visible:Invoice[],active:Set<number>,selected:number|null,onSelect:(id:number|null)=>void}) {
+function PassportMap({onProgress,day,playing,visible,active,selected,onSelect}:{onProgress:(progress:number)=>void,day:number,playing:boolean,visible:Invoice[],active:Set<number>,selected:number|null,onSelect:(id:number|null)=>void}) {
   const node = useRef<HTMLDivElement>(null);
   const ref = useRef<GLMap>();
   const journey = useRef<ReturnType<typeof showJourney>>();
@@ -105,9 +105,9 @@ function PassportMap({onMiles,day,playing,visible,active,selected,onSelect}:{onM
     const map = ref.current;
     if(!ready || !map) return;
     const animate = latest.current.playing && active.size && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    journey.current = showJourney(map,visible,active,animate ? nextBeat(day).ms : 0,day===replayEnd,onMiles);
+    journey.current = showJourney(map,visible,active,animate ? nextBeat(day).ms : 0,day===replayEnd,onProgress);
     return ()=>journey.current?.dispose();
-  },[ready,day,visible,active,onMiles]);
+  },[ready,day,visible,active,onProgress]);
   useEffect(()=>{
     journey.current?.setPlaying(playing);
   },[playing,ready]);
@@ -136,9 +136,6 @@ function PassportMap({onMiles,day,playing,visible,active,selected,onSelect}:{onM
 
 function App() {
   const counter = useRef<HTMLSpanElement>(null);
-  const setMiles = React.useCallback((miles:number)=>{
-    if(counter.current) counter.current.textContent=number(miles);
-  },[]);
   const clock=useRef({day:-1,elapsed:0});
   const [day,setDay]=useState(replayEnd);
   const [playing,setPlaying]=useState(false);
@@ -147,6 +144,10 @@ function App() {
   const [exportError,setExportError]=useState('');
   const [month,setMonth]=useState<number|null>(null);
   const full=day===replayEnd;
+  const onProgress = React.useCallback((progress:number)=>{
+    const start = driving.cumulative[day-1] ?? 0;
+    if(counter.current) counter.current.textContent=number(start+(driving.cumulative[day]-start)*progress);
+  },[day]);
   const date=isoDay(day);
   const visible=useMemo(()=>invoices.filter(row=>row.date<=date),[date]);
   const latestBills=useMemo(()=>visible.filter(row=>row.date===date),[visible,date]);
@@ -215,11 +216,11 @@ function App() {
     </header>
     {exportError && <p className="export-error" role="status">{exportError}</p>}
     <section className="passport" id="passport" aria-label="Annual charging passport">
-      <PassportMap onMiles={setMiles} day={day} playing={playing} visible={visible} active={active} selected={current} onSelect={id=>{setPlaying(false);setSelected(id);}}/>
+      <PassportMap onProgress={onProgress} day={day} playing={playing} visible={visible} active={active} selected={current} onSelect={id=>{setPlaying(false);setSelected(id);}}/>
       <div className="map-fade" aria-hidden="true"/>
       {passportStats.map((stat,index)=><div className={`stat stat-${index}`} key={stat.label}>
         <span className="stat-label">{stat.label}</span>
-        <div className="stat-value">{index===3 && !full ? <span ref={counter}/> : stat.value}{stat.unit && <small>{stat.unit}</small>}</div>
+        <div className="stat-value">{index===3 && !full ? <span ref={counter}>{number(driving.cumulative[day])}</span> : stat.value}{stat.unit && <small>{stat.unit}</small>}</div>
         <span className="scope">{stat.scope}</span>
       </div>)}
       <div className="map-caption"><span><i className="red-dot"/> Invoice locations</span><span className="route-key">Estimated route</span><span>Natural Earth · Supercharge.info</span></div>
@@ -252,6 +253,7 @@ function App() {
         <div><span className="overview-label">Total expenditure</span><strong>{money(billedCents)}</strong><small>Invoiced, including tax</small></div>
         <div><span className="overview-label">Time Supercharging</span><strong>{duration(elapsed)}</strong><small>Telemetry coverage</small></div>
         <button onClick={openFavorite} className="favorite"><span className="overview-label">Most visited Supercharger</span><strong>{favorite.name.split(' - ')[0]} <Icon name="arrow" size={19}/></strong><small>{invoiceGroups.get(favorite.id)!.length} invoice visits · {favorite.address.split(',')[0]}</small></button>
+        <div className="autopilot"><span className="overview-label">{autopilotStat.label}</span><strong>{autopilotStat.value} mi</strong><small>{autopilotStat.scope}</small></div>
       </div>
     </section>
     <section className="months" aria-labelledby="months-title">
@@ -273,7 +275,9 @@ function App() {
       <div className="method-text">
         <p><strong>Verified in source.</strong> {audit.pdfCopies} PDFs across loose files and the nested ZIP reduced to {audit.distinctInvoices} invoice IDs across all years. The 2021 event dates identify {invoices.length} Supercharging invoices. {audit.premium} 2021 Premium Connectivity invoices are outside the charging totals. The {audit.csvYearRows} UTC-start telemetry records include {telemetry.length} Supercharger sessions. Only invoices identify stations or prices.</p>
         <p><strong>Estimated overlap.</strong> {matched} pairs are mutual one-to-one candidates using the UTC or station-local start or end date and an energy difference of at most 1 kWh, or a time difference of at most 2 minutes for time-billed invoices. {ambiguous} other invoices have candidates that are ambiguous. {invoices.length-matched-ambiguous} have no candidate under these rules. {telemetry.length-matched} telemetry sessions remain unpaired. The archive has no shared event key.</p>
-        <p><strong>Estimated miles driven.</strong> The blue line connects verified stops in invoice order. The estimate uses simplified Natural Earth roads for {roadCount} connections and straight lines for {directCount} where roads are missing or the detour looks unreliable. Consecutive visits to the same station add zero miles. The archive does not confirm the route, the order within a day, or the distance driven between charges.</p>
+        <p><strong>Estimated miles driven.</strong> The January 1 odometer estimate assumes steady driving between the August 2020 and April 2021 service visits. Replay spreads mileage evenly between odometer readings through October 5. After check-in that day, recorded trips add {number(driving.postService,2)} miles through December 31.</p>
+        <p><strong>Autopilot miles.</strong> Tesla Safety Score recorded {driving.trips} trips covering {number(driving.tripMiles,2)} miles from {tripPeriod} (UTC). Subtracting miles driven without Autopilot gives {number(driving.autopilot,2)} Autopilot miles. Earlier months are unavailable. Tesla excludes service-mode trips and trips shorter than 0.1 miles.</p>
+        <p><strong>Estimated route.</strong> The blue line connects verified stops in invoice order using simplified Natural Earth roads for {roadCount} connections and straight lines for {directCount}. The exact route and stop order within a day are unknown. The line is for illustration only and does not determine mileage.</p>
         <p><strong>Unavailable.</strong> A reconciled all-year session count, energy and duration across both sources remain unknown. The archive has no session-level range added. Replay uses invoice event dates for locations and UTC session start dates for the telemetry counter.</p>
       </div>
     </details>

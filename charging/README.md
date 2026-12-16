@@ -12,8 +12,8 @@ and pulses the active station pins. It honors the OS reduced-motion setting.
 ## Build with local data
 
 This repository contains the application source, public basemap, and importer.
-The detailed charging dataset and reviewed invoice-to-station crosswalk are
-local build inputs. Keep `src/data.json` and `scripts/station-crosswalk.json` out
+The detailed charging dataset, driving summary and reviewed invoice-to-station crosswalk are
+local build inputs. Keep `src/data.json` and `scripts/station-crosswalk.json` and `src/driving.json` out
 of Git. Copy them from your local passport workspace into this directory to
 build the same passport.
 
@@ -56,7 +56,28 @@ and [Supercharge.info](https://supercharge.info/data), with
 [OpenMapTiles Open Sans glyphs](https://fonts.openmaptiles.org/).
 This design draws on [Tesla’s 2026 Passport](https://www.tesla.com/support/tesla-app/2026-passport).
 
-## Offline mileage estimates
+## Driving and Autopilot mileage
+
+The build also needs Git-ignored `src/driving.json`. Copy it from the local
+passport workspace or regenerate it from the original ZIP using Python 3.9+
+with `pypdf` installed.
+
+```sh
+python3 scripts/driving.py "/path/to/Tesla archive.zip"
+```
+
+This importer is specific to the 2021 passport. It uses the August 2020
+checkout and April 2021 check-in to interpolate the January 1 odometer,
+then interpolates daily mileage through the June and October check-ins.
+Starting at October 5 check-in (Buena Park local time converted to UTC),
+it adds Safety Score miles by UTC trip start date. Trips overlapping the
+earlier odometer interval count only toward the separate Safety Score
+summary. Autopilot distance is the difference between total and non-Autopilot
+mileage across all available 2021 trips. No extrapolation is applied to it.
+The app bundles cumulative daily distances and summary totals. It does not
+need the raw service PDFs or individual trip timestamps.
+
+## Offline route visualization
 
 Before development or a production build, `scripts/journeys.mjs` caches the
 paths and cumulative miles in Git-ignored `src/journeys.json`. The cache
@@ -69,5 +90,5 @@ uses the shortest undirected path on the simplified Natural Earth roads,
 bridging endpoint gaps under 3 miles and connecting stations to road
 segments within 12 miles. It falls back to straight-line distance for
 missing connections or paths exceeding 1.65 times the direct distance.
-This approximates travel between charging stops only. The archive contains
+This line is illustrative and independent of the driving mileage counter. The archive contains
 neither a recorded driving route nor a measurement of range added.

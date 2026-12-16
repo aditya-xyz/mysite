@@ -89,7 +89,7 @@ h1{font-size:clamp(24px,2.4vw,36px);letter-spacing:-.025em;line-height:1.12;font
 .visit span:last-child{text-align:right}
 .highlights,.months{margin-top:34px}
 .highlights h2,.months h2{font-size:24px;letter-spacing:-.025em;font-weight:650}
-.overview{display:grid;grid-template-columns:repeat(4,1fr);border-block:1px solid var(--line);margin-top:13px}
+.overview{display:grid;grid-template-columns:repeat(5,1fr);border-block:1px solid var(--line);margin-top:13px}
 .overview>div,.overview>button{padding:15px 12px 16px 16px;min-width:0}
 .overview>div:first-child{padding-left:0}
 .overview>div+div,.overview>button{border-left:1px solid var(--line)}
@@ -168,6 +168,9 @@ footer{display:flex;align-items:center;justify-content:space-between;gap:10px;co
   .timeline-labels{font-size:clamp(9px,2.55vw,12px)}
   .highlights,.months{margin-top:26px}
   .overview{grid-template-columns:1fr 1fr}
+  .overview .autopilot{grid-column:1/-1;border-left:0;padding-left:0;display:grid;grid-template-columns:1fr 1fr;align-items:center}
+  .autopilot strong{grid-column:1;grid-row:2}
+  .autopilot small{grid-column:2;grid-row:1/3;padding-left:16px;line-height:1.5}
   .overview>div:nth-child(3){border-left:0;padding-left:0}
   .overview>div:nth-child(n+3),.overview>button{border-top:1px solid var(--line)}
   .overview-label,.overview small{font-size:11px}

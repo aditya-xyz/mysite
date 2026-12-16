@@ -1,3 +1,4 @@
+import driving from './driving.json';
 import journeys from './journeys.json';
 import archive from './data.json';
 
@@ -38,10 +39,17 @@ export const months = Array.from({length:12}, (_, index) => {
 export const legs = journeys.legs;
 export const roadCount = legs.filter(leg=>leg.road).length;
 export const directCount = legs.filter(leg=>!leg.road && leg.miles>0).length;
-export const estimatedMiles = legs[legs.length-1].distances.slice(-1)[0];
+export {driving};
+export const estimatedMiles = driving.cumulative[364];
+export const autopilotShare = number(100*driving.autopilot/driving.tripMiles,1)+'%';
+export const tripPeriod = dateLabel(driving.first)+' – '+dateLabel(driving.last);
+export const autopilotStat = {
+  label:'Autopilot Miles', value:number(driving.autopilot), unit:'',
+  scope:tripPeriod+' · '+autopilotShare+' of recorded miles'
+};
 export const passportStats = [
   {label:'Unique Superchargers', value:String(stations.length), unit:'', scope:'Invoice locations'},
   {label:'Supercharger Sessions', value:String(telemetry.length), unit:'', scope:'Recorded in telemetry'},
   {label:'Total Charged', value:(chargedWh / 1e6).toFixed(2), unit:'MWh', scope:'Recorded in telemetry'},
-  {label:'Miles Driven', value:number(estimatedMiles), unit:'', scope:'Estimated between stops'},
+  {label:'Miles Driven', value:number(estimatedMiles), unit:'', scope:'Est. from odometer & trips'},
 ];
