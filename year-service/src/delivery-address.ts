@@ -10,17 +10,17 @@ export async function deliveryContact(env:AddressEnv,invite:InvitationAudience){
  if(!person)throw new PrintProblem(409,'Ask dad to set a verification contact for this invitation.');
  return person;
 }
-export function verifiedDelivery(person:Contact){
- if(!addressVerificationCurrent(person)||!person.mailing_address)return null;
+function savedDelivery(person:Contact){
+ if(!person.mailing_address)return null;
  try{return mailingAddress(JSON.parse(person.mailing_address));}catch{return null;}
 }
 export async function deliveryState(request:Request,env:AddressEnv,invite:InvitationAudience){
  const person=await deliveryContact(env,invite),mode=addressMode(request,env);
- const address=verifiedDelivery(person);
+ const address=savedDelivery(person);
  // Test verification is valid only inside the explicit local preview, never production.
- const verified=!!address&&!!person.address_verification_key&&(person.address_verifier==='google'||person.address_verifier==='admin'||mode==='local_mock');
+ const verified=!!address&&addressVerificationCurrent(person)&&!!person.address_verification_key&&(person.address_verifier==='google'||person.address_verifier==='admin'||mode==='local_mock');
  let country='US';try{const saved=JSON.parse(person.mailing_address||'null');if(['US','IN','NL'].includes(saved?.country))country=saved.country;}catch{}
- return {verified,recipientName:await invitationRecipientName(env.DB,invite,person.name),version:person.version,address:verified?address:null,country,mode,autocompleteAvailable:autocompleteAvailable(request,env)};
+ return {verified,recipientName:await invitationRecipientName(env.DB,invite,person.name),version:person.version,address:verified||country==='US'?address:null,country,mode,autocompleteAvailable:autocompleteAvailable(request,env)};
 }
 export async function confirmDelivery(request:Request,env:AddressEnv,invite:InvitationAudience,version:unknown){
  const person=await deliveryContact(env,invite),state=await deliveryState(request,env,invite);

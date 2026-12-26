@@ -87,7 +87,10 @@ test('guest delivery names all invitation members while verifying and saving onl
   const updated=await(await api()).json() as any;assert.deepEqual(updated.address,canonical);assert.equal(updated.version,saved.version+2);
   assert.equal((await api('confirm',{version:saved.version})).status,409,'Old order reviews cannot confirm a newly edited address');
   assert.equal((await api('confirm',{version:updated.version})).status,200);
-  await db.prepare("UPDATE people SET address_verified_until=unixepoch()-1 WHERE id='contact'").run();assert.equal((await (await api()).json() as any).verified,false);assert.equal((await api('confirm',{version:saved.version})).status,409);
+  await db.prepare("UPDATE people SET address_verified_until=unixepoch()-1 WHERE id='contact'").run();
+  const expired=await (await api()).json() as any;
+  assert.equal(expired.verified,false);assert.deepEqual(expired.address,canonical);
+  assert.equal((await api('confirm',{version:expired.version})).status,409,'Expired addresses require verification even at the current version');
   await db.prepare("UPDATE invites SET revoked_at=unixepoch() WHERE id='invite'").run();assert.equal((await api()).status,401);
   assert.equal(validationCalls,2,'Stored address reads and confirmation do not reverify or fulfill orders');
   assert.equal((await db.prepare('SELECT count(*) n FROM mug_orders').first<any>()).n,0);assert.equal((await db.prepare('SELECT count(*) n FROM print_orders').first<any>()).n,0);
@@ -116,10 +119,12 @@ test('guest delivery names all invitation members while verifying and saving onl
    await db.prepare("UPDATE editions SET allow_print_orders=0,allow_mug_orders=1 WHERE year=2026").run();
    await db.prepare("UPDATE invites SET allow_print=0,allow_mug=1,mug_cutoff_exempt=1,print_address_key=NULL WHERE id='invite'").run();
    await db.prepare('UPDATE card_fallback_policies SET us_cutoff=unixepoch()-60,us_run_at=unixepoch()-30 WHERE year=2026').run();
+   await db.prepare("UPDATE people SET mailing_address=?1 WHERE id='contact'").bind(JSON.stringify(canonical)).run();
    const addressResponse=await api();
    assert.equal(addressResponse.status,200,await addressResponse.clone().text());
    const initial=await addressResponse.json() as any;
    assert.equal(initial.verified,false);
+   assert.deepEqual(initial.address,canonical,'Prefill survives removal of verification metadata');
    assert.equal((await api('autocomplete',{version:initial.version,sessionToken:'session-token-123456',input:'123 Verified'})).status,200);
    const verifyMug=await (await api('verify',{version:initial.version,address:canonical})).json() as any;
    const savedMug=await (await api('save',{version:initial.version,verify:true,verificationId:verifyMug.verificationId})).json() as any;

@@ -18,3 +18,14 @@ test('international saved addresses retain the existing admin-managed flow',asyn
  const original=globalThis.fetch;globalThis.fetch=async()=>Response.json({verified:true,country:'IN',version:1,recipientName:'Example Friend',address:{line1:'Test',city:'Thane',state:'Maharashtra',postalCode:'400610',country:'IN'}});
  try{const delivery=createDeliveryAddress();await delivery.load();assert.doesNotMatch(delivery.markup(),/data-address-edit/);assert.match(delivery.markup(),/Contact mom or dad/);delivery.destroy();}finally{globalThis.fetch=original;}
 });
+
+test('unverified delivery details prefill all US fields without allowing checkout',async()=>{
+ const address={line1:'123 Example Lane',line2:'Unit 4',city:'Portland',state:'OR',postalCode:'97201',country:'US'};
+ const delivery=createDeliveryAddress(()=>{},{verified:false,address,country:'US',version:2,mode:'google'});
+ const html=delivery.markup();
+ for(const value of Object.values(address))assert.ok(html.includes('value="'+value+'"'));
+ assert.match(html,/Verify & review address/);
+ assert.equal(delivery.ready,false);
+ await assert.rejects(()=>delivery.confirm(),/Verify and save/);
+ delivery.destroy();
+});

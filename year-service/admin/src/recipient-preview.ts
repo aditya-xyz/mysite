@@ -48,7 +48,7 @@ export async function recipientPreviewRoute(request:Request,env:AddressEnv,year:
   if(image&&invite)return preparedMugImage(env,invite,image[1],true);
   if(action==='delivery-address'){
    let address=null;try{if(person?.mailing_address)address=mailingAddress(JSON.parse(person.mailing_address));}catch{}
-   return Response.json({previewOnly:true,verified:!!address&&addressVerificationCurrent(person),address:address&&addressVerificationCurrent(person)?address:null,country:address?.country||'US',recipientName:person?.name||'friend',version:person?.version||1,mode:addressMode(request,env),autocompleteAvailable:false});
+   return Response.json({previewOnly:true,verified:!!address&&addressVerificationCurrent(person),address:address?.country==='US'||addressVerificationCurrent(person)?address:null,country:address?.country||'US',recipientName:person?.name||'friend',version:person?.version||1,mode:addressMode(request,env),autocompleteAvailable:false});
   }
   if(action==='print/status')return Response.json({previewOnly:true,eligible:canPrint&&!savedDigital,canOrder:canPrint&&!savedDigital,digitalOnly:!!savedDigital,remaining:savedDigital?0:1,order:null,mode:'preview',cardCount:1,format:'folded',preview:{note:foldedPreviewNote,authors:'Pixel',backText:foldedBackText(year)}});
   const imageDefault=/^default\/([a-f0-9]+)\/([^/]+)$/.exec(action);
