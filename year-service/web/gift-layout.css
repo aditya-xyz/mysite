@@ -53,10 +53,10 @@
   max-height: min(560px, calc(100dvh - 260px));
 }
 @media (min-width: 760px) {
-  :root .ks-print-dialog:not(.ks-address-step) {
+  :root .ks-print-dialog.ks-review-step {
     width: min(760px, calc(100vw - 48px));
   }
-  :root .ks-print-dialog:not(.ks-address-step) .ks-print-body {
+  :root .ks-print-dialog.ks-review-step .ks-print-body {
     display: grid;
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto auto minmax(0, 1fr);
@@ -64,17 +64,17 @@
     gap: 0 24px;
     padding-block: 8px 20px;
   }
-  :root .ks-print-dialog:not(.ks-address-step) [data-print-pictures] {
+  :root .ks-print-dialog.ks-review-step [data-print-pictures] {
     grid-column: 1;
     grid-row: 1 / 5;
   }
-  :root .ks-print-dialog:not(.ks-address-step) :is([data-delivery-address], .ks-status) {
+  :root .ks-print-dialog.ks-review-step :is([data-delivery-address], .ks-status) {
     grid-column: 2;
   }
-  :root .ks-print-dialog:not(.ks-address-step) [data-delivery-address] {
+  :root .ks-print-dialog.ks-review-step [data-delivery-address] {
     grid-row: 2;
   }
-  :root .ks-print-dialog:not(.ks-address-step) .ks-status {
+  :root .ks-print-dialog.ks-review-step .ks-status {
     grid-row: 3;
     margin: 12px 0 0;
   }
@@ -407,7 +407,7 @@
 }
 
 /* Compact mailing-review and mug customization actions with a 44px minimum hit area. */
-:root[data-palette] :is(body,#keepsake) .ks-print-dialog:not(.ks-address-step)
+:root[data-palette] :is(body,#keepsake) .ks-print-dialog.ks-review-step
   :is(.fc-swap,[data-address-edit],[data-cancel-print],[data-submit-print]),
 :root[data-palette] :is(body,#keepsake) .pb-gift-dialog :is([data-customize-mug],[data-restore-style]) {
   align-self: center;
@@ -415,7 +415,7 @@
   min-height: 36px;
   padding-block: 4px;
 }
-:root[data-palette] :is(body,#keepsake) .ks-print-dialog:not(.ks-address-step)
+:root[data-palette] :is(body,#keepsake) .ks-print-dialog.ks-review-step
   :is(.fc-swap,[data-address-edit],[data-cancel-print],[data-submit-print])::after,
 :root[data-palette] :is(body,#keepsake) .pb-gift-dialog :is([data-customize-mug],[data-restore-style])::after {
   content: '';

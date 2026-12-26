@@ -4,20 +4,23 @@ import assert from 'node:assert/strict';
 import {createPrintFlow} from '../web/print-flow.js';
 const address={verified:true,version:1,recipientName:'Example Friend',address:{line1:'123 Example Lane',city:'Portland',state:'OR',postalCode:'97201',country:'US'}};
 const printStatus={eligible:true,mode:'simulation',contentVersion:1,addressVersion:1,confirmationKey:'test'};
-function fixture(t:import('node:test').TestContext,onDismiss=()=>{}){
+function fixture(t:import('node:test').TestContext,onDismiss=()=>{},personalized=false){
  const originalFetch=globalThis.fetch,originalDocument=Object.getOwnPropertyDescriptor(globalThis,'document');
  let sheet:any;
  Object.defineProperty(globalThis,'document',{configurable:true,value:{body:{append(node:any){node.isConnected=true;}},createElement(){
   const nodes=new Map(),events=new Map();
-  sheet={open:false,isConnected:false,innerHTML:'',querySelectorAll(){return [];},setAttribute(){},querySelector(selector:string){if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',disabled:false,focus(){},querySelector(){return null;}});return nodes.get(selector);},addEventListener(name:string,handler:any){events.set(name,handler);},showModal(){this.open=true;},close(){this.open=false;events.get('close')?.();},remove(){this.isConnected=false;}};return sheet;
+  const swap={addEventListener(_event:string,fn:()=>void){sheet.swap=fn;},focus(){},setAttribute(){}};
+  const root={querySelectorAll(){return [];},querySelector(){return swap;}};
+  const panels=(selector:string)=>personalized&&selector==='.fc-preview'?[root]:[];
+  sheet={open:false,isConnected:false,innerHTML:'',querySelectorAll:panels,setAttribute(){},querySelector(selector:string){if(selector==='[data-swap-card]')return swap;if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',disabled:false,focus(){},querySelectorAll:panels,querySelector(){return null;}});return nodes.get(selector);},addEventListener(name:string,handler:any){events.set(name,handler);},showModal(){this.open=true;},close(){this.open=false;events.get('close')?.();},remove(){this.isConnected=false;}};return sheet;
  }}});
  t.after(()=>{globalThis.fetch=originalFetch;if(originalDocument)Object.defineProperty(globalThis,'document',originalDocument);else Reflect.deleteProperty(globalThis,'document');});
- const notices:string[]=[];
+
  const button:any={disabled:false,isConnected:true,focused:false,removeAttribute(){},focus(){this.focused=true;}};
- const flow=createPrintFlow({onDismiss,getData:()=>({file:new File(['proof'],'proof.jpg',{type:'image/jpeg'}),cardCount:1,recipe:{}}),onChange(){},onAddressStatus(message:string){notices.push(message);},onAvailabilityChange(){button.disabled=flow.isActive();}});
+ const flow=createPrintFlow({onDismiss,getData:()=>({file:new File(['proof'],'proof.jpg',{type:'image/jpeg'}),cardCount:1,personalized,defaultSrc:'/default.jpg',recipe:{}}),onChange(){},onAvailabilityChange(){button.disabled=flow.isActive();}});
  t.after(()=>flow.close());
  flow.bind({querySelector:()=>button});
- return {flow,button,notices,sheet:()=>sheet};
+ return {flow,button,sheet:()=>sheet};
 }
 test('keepsake review opens from preloaded data but rechecks permissions before saving',async t=>{
  const {flow,button,sheet:getSheet}=fixture(t);
@@ -31,6 +34,11 @@ test('keepsake review opens from preloaded data but rechecks permissions before 
  await button.onclick({currentTarget:button});
  assert.equal(getSheet(),sheet,'a repeat tap cannot open another review');
  assert.equal(calls.length,before,'opening adds no network round trip');
+ assert.equal(sheet.querySelector('#print-title').textContent,'Folded card preview');
+ assert.equal(sheet.querySelector('[data-submit-print]').disabled,true);
+ await sheet.querySelector('[data-submit-print]').onclick();
+ assert.equal(calls.length,before);
+ sheet.querySelector('[data-continue-print]').onclick();
  assert.match(sheet.querySelector('[data-delivery-address]').innerHTML,/Example Friend/);
  allowed=false;await sheet.querySelector('[data-submit-print]').onclick();
  assert.ok(calls.includes('/api/delivery-address/confirm'));
@@ -39,66 +47,56 @@ test('keepsake review opens from preloaded data but rechecks permissions before 
  assert.match(sheet.querySelector('.ks-status').textContent,/permissions or scrapbook changed/);
 });
 
-test('slow address lookup leaves the editor open and shows the correct first checkout screen',async t=>{
+test('preview stays visible while the address loads and Continue opens the appropriate step',async t=>{
  for(const verified of [true,false])await t.test(verified?'verified':'unverified',async child=>{
-  const {flow,button,sheet,notices}=fixture(child);
+  const {flow,button,sheet}=fixture(child);
   let resolveAddress!:(response:Response)=>void,calls=0;
   globalThis.fetch=async input=>{
    if(String(input)==='/api/print/status')return Response.json(printStatus);
    calls++;return new Promise(resolve=>{resolveAddress=resolve;});
   };
   await flow.refresh();
-  const opening=button.onclick({currentTarget:button});
-  assert.equal(sheet(),undefined);
-  assert.equal(button.disabled,true);assert.match(notices.at(-1)!,/Checking your saved address/);
-  await button.onclick({currentTarget:button});
-  assert.equal(calls,1);
-  resolveAddress(Response.json({...address,verified}));await opening;
-  assert.equal(sheet().open,true);assert.equal(button.disabled,true);
+  button.onclick({currentTarget:button});
+  assert.equal(sheet().open,true);
+  assert.match(sheet().innerHTML,/data-card-view="inside"/);
+  assert.equal(sheet().querySelector('#print-title').textContent,'Folded card preview');
+  resolveAddress(Response.json({...address,verified}));await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(sheet().querySelector('[data-delivery-address]').innerHTML,'');
+  assert.equal(sheet().querySelector('[data-submit-print]').hidden,true);
+  sheet().querySelector('[data-continue-print]').onclick();
   assert.equal(sheet().querySelector('#print-title').textContent,verified?'Mail this postcard?':'where’s home?');
-  assert.doesNotMatch(sheet().querySelector('[data-delivery-address]').innerHTML,/Checking your saved address|Try again/);
+  if(!verified){
+   assert.match(sheet().querySelector('[data-delivery-address]').innerHTML,/delivery-form/);
+   sheet().querySelector('[data-cancel-print]').onclick();
+   assert.equal(sheet().querySelector('#print-title').textContent,'Folded card preview');
+  }
   sheet().querySelector('[data-cancel-print]').onclick();
   assert.equal(button.disabled,false);
   assert.equal(button.focused,true);
-  const noticeCount=notices.length;
-  for(let i=0;i<2;i++){
-   const reopening=button.onclick({currentTarget:button});
-   assert.equal(sheet().open,true,'review reopens synchronously after Not yet');
-   await reopening;
-   assert.equal(sheet().querySelector('#print-title').textContent,verified?'Mail this postcard?':'where’s home?');
-   assert.equal(calls,1,'each retry uses the address already checked in the editor');
-   assert.equal(notices.length,noticeCount,'no address-loading message flashes on retry');
-   sheet().querySelector('[data-cancel-print]').onclick();
-  }
-  flow.close();
-  await flow.refresh();
-  assert.equal(calls,2,'reopening the editor starts a fresh address check');
-  resolveAddress(Response.json({...address,verified}));
+  assert.equal(calls,1);
  });
 });
 
-test('a failed address lookup stays in the editor and can be retried',async t=>{
- const {flow,button,sheet,notices}=fixture(t);
- let resolveAddress!:(response:Response)=>void;
- globalThis.fetch=async input=>String(input)==='/api/print/status'?Response.json(printStatus):new Promise(resolve=>{resolveAddress=resolve;});
- await flow.refresh();
- const first=button.onclick({currentTarget:button});
- resolveAddress(Response.json({error:'Address lookup unavailable'},{status:503}));await first;
- assert.equal(sheet(),undefined);assert.equal(button.disabled,false);assert.equal(notices.at(-1),'Address lookup unavailable');
- const retry=button.onclick({currentTarget:button});
- resolveAddress(Response.json(address));await retry;
- assert.equal(sheet().querySelector('#print-title').textContent,'Mail this postcard?');
+test('address errors allow retry after preview without enabling checkout',async t=>{
+ const {flow,button,sheet}=fixture(t);
+ globalThis.fetch=async input=>String(input)==='/api/print/status'?Response.json(printStatus):Response.json({error:'Address lookup unavailable'},{status:503});
+ await flow.refresh();await new Promise(resolve=>setImmediate(resolve));
+ button.onclick({currentTarget:button});
+ assert.equal(sheet().querySelector('#print-title').textContent,'Folded card preview');
+ sheet().querySelector('[data-continue-print]').onclick();
+ assert.match(sheet().querySelector('[data-delivery-address]').innerHTML,/Address lookup unavailable.*Try again/);
+ assert.equal(sheet().querySelector('[data-submit-print]').disabled,true);
 });
 
-test('closing the postcard while its address loads prevents a late checkout dialog',async t=>{
+test('closing preview while the address loads prevents a late checkout dialog',async t=>{
  const {flow,button,sheet}=fixture(t);
  let resolveAddress!:(response:Response)=>void;
  globalThis.fetch=async input=>String(input)==='/api/print/status'?Response.json(printStatus):new Promise(resolve=>{resolveAddress=resolve;});
  await flow.refresh();
- const first=button.onclick({currentTarget:button});
+ button.onclick({currentTarget:button});
  flow.close();
- resolveAddress(Response.json(address));await first;
- assert.equal(sheet(),undefined);
+ resolveAddress(Response.json(address));await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(sheet().open,false);
 });
 
 test('the top-right close exits the postcard flow and Not yet stays in the editor',async t=>{
@@ -113,4 +111,34 @@ test('the top-right close exits the postcard flow and Not yet stays in the edito
  await sheet().querySelector('[data-close-print]').onclick();
  assert.equal(sheet().open,false);
  assert.equal(dismissals,1);
+});
+
+test('a swap before the address lookup finishes is submitted only on final confirmation',async t=>{
+ const {flow,button,sheet}=fixture(t,()=>{},true);
+ let resolveAddress!:(response:Response)=>void;
+ const submitted:string[]=[];
+ globalThis.fetch=async(input,options)=>{
+  switch(String(input)){
+   case '/api/print/status':return Response.json(printStatus);
+   case '/api/delivery-address':return new Promise(resolve=>{resolveAddress=resolve;});
+   case '/api/delivery-address/confirm':return Response.json(address);
+   case '/api/print/orders':{
+    const form=options!.body as FormData;
+    submitted.push(JSON.parse(String(form.get('recipe'))).frontDesign);
+    return Response.json({order:{status:'simulated'}});
+   }
+   default:throw new Error('Unexpected request');
+  }
+ };
+ await flow.refresh();
+ button.onclick({currentTarget:button});
+ sheet().swap();
+ assert.match(sheet().querySelector('[data-print-pictures]').innerHTML,/Front of your postcard: Pixel’s pick/);
+ sheet().querySelector('[data-continue-print]').onclick();
+ assert.equal(sheet().querySelector('[data-submit-print]').disabled,true);
+ resolveAddress(Response.json(address));await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(sheet().querySelector('#print-title').textContent,'Mail this postcard?');
+ assert.deepEqual(submitted,[]);
+ await sheet().querySelector('[data-submit-print]').onclick();
+ assert.deepEqual(submitted,['default']);
 });

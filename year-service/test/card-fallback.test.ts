@@ -197,6 +197,9 @@ test('fallback cards preserve eligibility, household uniqueness, frozen content 
    assert.equal((await keepsakeManifest(env,invite,3)).enabled,false);
    const gifts={keepsake:{enabled:true},gift:{enabled:true,designs:[1,2,3,4].map(id=>({id,src:'/mugs/'+id}))}};
    assert.equal(giftMarkup({...gifts,giftWindow:{closed:true}}),'');
+   const postcardMarkup=giftMarkup({...gifts,giftWindow:{closed:true,postcardCutoffExempt:true}});
+   assert.match(postcardMarkup,/id="pb-postcard"/);
+   assert.doesNotMatch(postcardMarkup,/id="pb-gift"/);
    const exemptMarkup=giftMarkup({...gifts,giftWindow:{closed:true,mugCutoffExempt:true}});
    assert.match(exemptMarkup,/id="pb-gift"/);
    assert.doesNotMatch(exemptMarkup,/id="pb-postcard"/);

@@ -62,6 +62,8 @@ test('local print ordering is gated, atomic, private, and preserves submitted sn
     await db.batch((await readFile("migrations/0050_invitation_activity.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
     await db.batch((await readFile("migrations/0051_return_visit_device.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
     await db.exec(await readFile('migrations/0053_mug_cutoff_exemption.sql','utf8'));
+    await db.batch((await readFile('migrations/0054_shared_verification.sql','utf8')).split('--> statement-breakpoint').map(sql=>db.prepare(sql)));
+    await db.exec(await readFile('migrations/0055_postcard_cutoff_exemption.sql','utf8'));
   // Print behavior is tested during an open gift window. Cutoff behavior has a separate suite.
   await db.prepare(`UPDATE card_fallback_policies
    SET international_cutoff=unixepoch()+86400,international_run_at=unixepoch()+108000,
@@ -109,6 +111,37 @@ test('local print ordering is gated, atomic, private, and preserves submitted sn
    assert.equal((await admin('editions/2026/print-orders',undefined,false)).status,401);
    assert.equal((await admin('editions/2026/card-fallback',undefined,false)).status,401);
    assert.equal((await guest('print/orders',await order(),{origin:'https://unrelated.test'})).status,403);
+  });
+  await t.test('late mailed postcards require an explicit exemption and print permission through checkout',async()=>{
+   await reset();
+   const set=async(postcardCutoffExempt:boolean,allowPrint=true)=>{
+    const version=await db.prepare("SELECT version FROM invites WHERE id='invite'").first('version');
+    const r=await admin('editions/2026/invitations/invite/details',{version,memberIds:['contact','partner'],verificationContactId:'contact',allowPrint,postcardCutoffExempt});
+    assert.equal(r.status,200,await r.clone().text());
+   };
+   const cutoff=async(seconds:number)=>db.prepare('UPDATE card_fallback_policies SET us_cutoff=unixepoch()+?1,us_run_at=unixepoch()+?1+21600 WHERE year=2026').bind(seconds).run();
+   await cutoff(-1);
+   try{
+    assert.match((await status()).reason,/deadline/);
+    assert.equal((await guest('delivery-address')).status,403);
+    await set(true,false);
+    assert.equal((await status()).eligible,false);
+    await set(true);
+    const journal=await (await guest('journal')).json() as any;
+    assert.equal(journal.giftWindow.closed,true);
+    assert.equal(journal.giftWindow.postcardCutoffExempt,true);
+    assert.equal(journal.giftWindow.mugCutoffExempt,undefined);
+    assert.equal(journal.keepsake.enabled,true);
+    assert.equal(journal.keepsake.allowPaperless,false);
+    assert.equal((await guest('delivery-address')).status,200);
+    const form=await order();
+    await set(false);
+    assert.equal((await guest('print/orders',form)).status,409);
+    await set(true);
+    const response=await guest('print/orders',await order());
+    assert.equal(response.status,200,await response.clone().text());
+    assert.equal((await status()).remaining,0);
+   }finally{await cutoff(86400);await set(false);}
   });
   await t.test('Candy cane is accepted and preserved in the saved print recipe; unknown frames are rejected',async()=>{
    await reset();

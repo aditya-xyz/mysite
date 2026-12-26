@@ -420,7 +420,7 @@ ledger. Apply it before deploying the print-aware Workers. Existing and new
 scrapbooks default to printing disabled.
 
 The scrapbook note is draft content, published with the photos. Its back-of-card
-proof includes the authors' signature and the phone verification contact's
+proof includes the authors' signature and the primary recipient's
 mailing address. The 4:5 keepsake is retained as the front artwork master.
 Guests order from their prepared keepsake with one confirmation dialog. The note
 and mailing address are not shown or sent to the guest; owners manage those in
@@ -429,7 +429,7 @@ artwork, selected-photo recipe, and publication version.
 
 Printing requires an active invitation/year, the immediate scrapbook switch,
 published invitation permission, at least three distinct included personal photos
-across its people, and the verification contact's verified US address. Shared and
+across its people, and the primary recipient's verified US address. Shared and
 hidden photos do not count. Losing eligibility clears draft permission; restoring
 eligibility requires explicitly enabling it again. Permission is tied to the
 verified address, so changing the mailing contact/address blocks new orders until
@@ -647,7 +647,7 @@ note; it never re-enables or revokes household print permission from old JSON.
 
 ### Shared guest delivery address
 
-Mugs and prints reuse the phone-verification contact’s current USPS-verified US
+Mugs and prints reuse the primary recipient’s current USPS-verified US
 address read-only. Missing or expired addresses use US Google Places suggestions,
 Address Validation with USPS CASS, a canonical-address review, and explicit
 “Use address & save” approval. The server derives the contact from the session;

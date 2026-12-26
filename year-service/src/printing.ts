@@ -58,7 +58,7 @@ export async function printContext(request:Request,env:PrintEnv,invite:Invitatio
  let reason='';
  if(existing)reason='Your complimentary print has already been ordered.';
  else if(digital)reason='Your household permanently chose a digital postcard.';
- else if(window.closed)reason='The gift deadline has passed.';
+ else if(window.closed&&!window.postcardCutoffExempt)reason='The gift deadline has passed.';
  else if(!edition?.is_active)reason='This scrapbook is no longer active.';
  else if(!printEnabled)reason='Print orders are turned off for this scrapbook.';
  else if(!(photos.length>=3?published?.printNote:published?.defaultPrintNote?.trim()||published?.printNote)?.trim())reason='The folded card note is not published yet.';
@@ -117,7 +117,7 @@ export async function createPrintOrder(request:Request,env:PrintEnv,invite:Invit
  FROM invites i JOIN editions e ON e.year=i.edition_year JOIN people p ON p.id=i.person_id
  WHERE i.id=?5 AND i.print_order_count=0 AND i.version=?6 AND i.revoked_at IS NULL AND i.expires_at>?7 AND e.is_active=1 AND e.published_version=?8
  AND p.id=?9 AND p.version=?10 AND p.address_verified=1 AND (p.address_verifier IN ('local_mock','google') OR (p.address_verifier='admin' AND json_extract(p.mailing_address,'$.country')='IN')) AND (p.address_verifier!='google' OR p.address_verified_until>?7)
- AND unixepoch()<?18 AND ${giftReservationOpenSQL}
+ AND (i.postcard_cutoff_exempt=1 OR (unixepoch()<?18 AND ${giftReservationOpenSQL}))
  ${c.mode==='handwrytten_live'?"AND NOT EXISTS(SELECT 1 FROM live_gift_orders l WHERE l.invitation_id=i.id AND l.year=e.year AND l.kind='postcard')":'AND e.allow_print_orders=1'}
  AND i.allow_print=1 AND i.print_address_key=p.address_verification_key AND ${digitalMailingAllowedSQL}
  AND EXISTS(SELECT 1 FROM keepsake_defaults k WHERE k.year=e.year AND k.revision=?12)

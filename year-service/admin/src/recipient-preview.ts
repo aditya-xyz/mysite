@@ -23,7 +23,7 @@ export async function recipientPreviewRoute(request:Request,env:AddressEnv,year:
  const defaults=await keepsakeDefault(env,year);
  const window=invite?await giftWindow(env.DB,invite):{closed:false,closesAt:null,runAt:null};
  const canMug=(!window.closed||invite?.mug_cutoff_exempt===1)&&!!invite?.allow_mug&&(liveMugsConfigured(env)||!!edition?.allow_mug_orders);
- const canPrint=!window.closed&&!!(invite?.allow_print&&(livePostcardsConfigured(env)||edition?.allow_print_orders)&&defaults);
+ const canPrint=(!window.closed||invite?.postcard_cutoff_exempt===1)&&!!(invite?.allow_print&&(livePostcardsConfigured(env)||edition?.allow_print_orders)&&defaults);
  const savedDigital=canPrint&&invite&&['journal','print/status'].includes(action)?await digitalPostcard(env.DB,invite):null;
  if(request.method==='GET'){
   if(action==='print/digital'&&invite){const data=await digitalStatus(env,invite);return Response.json({...data,defaultSrc:base+'print/digital/default/',defaultFrames:Object.fromEntries(['starry-night','evergreen','winterlight'].map(frame=>[frame,base+'print/digital/default/'+frame+query])),artworkSrc:data.artworkSrc?base+'print/digital/image'+query:null});}
@@ -33,7 +33,7 @@ export async function recipientPreviewRoute(request:Request,env:AddressEnv,year:
    const data=await journal(invite?.id);data.adminPreview=true;data.giftWindow=window;data.shareSocials=!!invite?.share_socials;data.householdSize=invite?invitationMembers(invite).length:1;
    if(!canMug){data.gift.enabled=false;data.gift.designs=[];}
    Object.assign(data.gift,{mode:'preview',orderingEnabled:false,livePricing:true,hasOrder:false,claim:null});
-   data.keepsake=canPrint?{enabled:true,allowPaperless:invite?.allow_paperless!==0,mode:data.photos.filter((p:any)=>p.personal).length>=3?'personal':'default',cardCount:1,format:'folded',defaultRevision:defaults!.revision,defaultSrc:base+`default/${defaults!.revision}/`}: {enabled:false};
+   data.keepsake=canPrint?{enabled:true,allowPaperless:!window.closed&&invite?.allow_paperless!==0,mode:data.photos.filter((p:any)=>p.personal).length>=3?'personal':'default',cardCount:1,format:'folded',defaultRevision:defaults!.revision,defaultSrc:base+`default/${defaults!.revision}/`}: {enabled:false};
    if(savedDigital)Object.assign(data.keepsake,{digitalOnly:true,digitalFrame:savedDigital.frame,digitalArtworkSrc:base+'print/digital/image'+query,mode:savedDigital.personalized&&data.photos.filter((p:any)=>p.personal).length>=3?'personal':'default',defaultRevision:savedDigital.default_revision,defaultSrc:base+'print/digital/default/'});
    if(canPrint)data.keepsake.defaultFrames=Object.fromEntries(Object.keys(defaults!.frames).map(frame=>[frame,base+`default/${defaults!.revision}/${frame}`+query]));
    return Response.json({...data,previewContext:query});

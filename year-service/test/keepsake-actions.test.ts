@@ -2,6 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+// @ts-expect-error Browser UI helper is plain JavaScript.
+import {foldedCardMarkup} from '../web/folded-card.js';
 
 // Exercise the editor's real update path while tracking mounted button identities.
 const source=readFileSync(new URL('../web/keepsake.js',import.meta.url),'utf8');
@@ -53,4 +55,18 @@ test('a real action change still replaces and binds the correct share/save and p
   assert.notEqual(f.buttons.get('share'),save);assert.equal(f.buttons.get('share').listeners,1);
   f.state.print=false;f.run();assert.equal(f.buttons.has('print'),false);
   f.run();assert.equal(f.writes(),3);assert.equal(f.buttons.get('share').listeners,1);
+});
+
+test('folded receipts render the saved front and inside once regardless of the editor swap',()=>{
+  const start=source.indexOf('  function receiptMarkup(){');
+  const receipt=source.slice(start,source.indexOf('\n  }',start)+4);
+  for(const frontDesign of ['personal','default']){
+    const ordered={format:'folded',personalized:true,frontDesign,created_at:123,status:'submitted',
+      artworkSrc:'/saved/front.jpg',defaultSrc:'/saved/inside.jpg',preview:{note:'Hi',authors:'Pixel'}};
+    const html=runInNewContext(receipt+'\nreceiptMarkup()', {ordered,journal:{language:'en'},esc:String,foldedCardMarkup});
+    const panels=html.split('data-card-panel=');
+    assert.match(panels[1],/^"front".*src="\/saved\/front.jpg"/);
+    assert.match(panels[2],/^"inside".*src="\/saved\/inside.jpg"/);
+    assert.match(panels[1],frontDesign==='default'?/Front of your postcard: Pixel’s pick/:/Front of your postcard: your postcard/);
+  }
 });

@@ -313,7 +313,7 @@ must never be deployed. Production identity is still Cloudflare Access.
 ## Shared invitations
 
 An invitation may include 1–20 People records (for example, Ben and Jerry), one
-included verification contact with a phone, and editable **Addressed to** text.
+verification contact with a phone, and editable **Addressed to** text.
 People may omit their phone unless they are a verification contact. One link and
 QR code open the combined audience: personal photos assigned to either included
 person, plus shared previews. Personal originals retain their existing byte/EXIF
@@ -327,7 +327,11 @@ sessions and cancels pending codes immediately. Greeting-only changes retain
 sessions. Global phone changes still invalidate all invitations verified by that
 contact. A verification phone cannot be removed while invitations use it.
 Separate existing invitations are retained; a person may be included in multiple
-invitations. Each verification contact still has at most one invitation per year.
+invitations. Migration 0054 lets one contact verify multiple invitations.
+Only the latest login request for a phone can be verified. Under Other contacts,
+choose a verifier outside the household to keep their photos and address separate.
+The first included person supplies the delivery address in that case. An included
+verifier continues to supply the delivery address.
 
 Every scrapbook task offers invitation previews (combined household access) and
 individual-person previews in an on-demand modal. Publication coverage checks everyone included in
@@ -607,9 +611,7 @@ UI update.
 
 People has a Mailing address editor for structured US addresses. Save unverified
 stores an address; Verify & save locally simulates validation only in the local
-fixture. Address edits invalidate verification. The phone verification contact
-supplies the invitation's mailing name/address; this avoids a second contact
-selector for households.
+fixture. Address edits invalidate verification. The included recipients supply the mailing names. The primary recipient supplies the address.
 
 Stories includes a generic printed note (350 characters maximum), saved and
 published with the scrapbook, plus a back-of-postcard proof. Sharing includes an
@@ -618,7 +620,7 @@ print permission gated by a verified address and three distinct included persona
 photos across the household. Hidden/shared photos do not count. Permission clears
 when eligibility is lost and must be enabled explicitly after it is restored.
 Save draft and publish to make invitation permission/note changes visible to
-guests. Changing an address or the verification contact requires approval again.
+guests. Changing an address or the primary recipient requires approval again.
 
 The invitation counter and order history preserve the one-print allowance across
 permission changes. Disabling printing blocks new orders and keeps submitted
@@ -858,7 +860,7 @@ these independent allowance markers at 0 or 1. Both reset actions preserve prior
 orders and artwork and set the allowance reset timestamp. `ORDER_MODE=simulation` is set in both Worker configs;
 normal same-origin backend requests are used. Fulfillment remains simulated;
 address autocomplete and USPS verification through Google are live. Approved
-verified addresses are saved to the invitation verification contact in People.
+verified addresses are saved to the primary recipient in People.
 
 ## Mug permission gates
 
@@ -915,7 +917,7 @@ pending enables/disables), falling back to the publication only for legacy draft
 without permission fields. Edit invitation saves socials, mug and print settings
 immediately with the invitation's optimistic version check. It never saves or
 publishes scrapbook content. Verified US address binding remains mandatory;
-changing the verification contact clears permission unless explicitly re-enabled.
+changing the primary recipient clears permission unless explicitly re-enabled.
 Guest status and atomic order reservation check the live flag/address binding,
 so stale checkout pages cannot bypass revocation. Published photos and postcard
 note are still required; historical draft/publication permission JSON is ignored
@@ -928,7 +930,7 @@ Apple's emoji rendering.
 
 ### Shared guest delivery address
 
-Mugs and prints reuse the phone-verification contact’s current USPS-verified US
+Mugs and prints reuse the primary recipient’s current USPS-verified US
 address, with an Edit address action. Missing, expired or edited addresses use US Google Places suggestions,
 Address Validation with USPS CASS, a canonical-address review, and explicit
 “Use address & save” approval. The server derives the contact from the session;

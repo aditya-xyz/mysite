@@ -24,8 +24,8 @@ export async function keepsakeManifest(env:PrintEnv,invite:InvitationAudience,pe
 
  if(ordered)ordered.live=ordered.provider_id?.startsWith('handwrytten-live-')||(!ordered.provider_id?.startsWith('handwrytten-test-')&&!!await liveGiftState(env,ordered.id));
  if(ordered)return {enabled:true,mode:'default',cardCount:1,order:printOrderView(ordered)};
- if(window.closed||!defaults)return {enabled:false};
- return {enabled:true,allowPaperless:invite.allow_paperless!==0,mode:personalCount>=3?'personal':'default',cardCount:1,format:'folded',defaultRevision:defaults.revision,defaultSrc:`/api/keepsake/default/${defaults.revision}/`};
+ if((window.closed&&!window.postcardCutoffExempt)||!defaults)return {enabled:false};
+ return {enabled:true,allowPaperless:!window.closed&&invite.allow_paperless!==0,mode:personalCount>=3?'personal':'default',cardCount:1,format:'folded',defaultRevision:defaults.revision,defaultSrc:`/api/keepsake/default/${defaults.revision}/`};
 }
 
 export async function keepsakeDefaultImage(env:PrintEnv,invite:InvitationAudience,revision:string,frame:string){

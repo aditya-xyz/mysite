@@ -187,11 +187,11 @@ function showJournal(verified=false) {
     if(!deadline.mugCutoffExempt){
       pixelGift?.destroy();app.querySelector('#pb-gift')?.remove();
     }
-    if(!keepsake?.hasSavedPostcard?.()){
+    if(!deadline.postcardCutoffExempt&&!keepsake?.hasSavedPostcard?.()){
       keepsake?.destroy();app.querySelector('#pb-postcard')?.remove();
     }
     const mug=app.querySelector('#pb-gift'),postcard=app.querySelector('#pb-postcard');
-    if(!mug)app.querySelector('.pb-gift-postscript')?.remove();
+    if(!mug&&!(deadline.postcardCutoffExempt&&postcard))app.querySelector('.pb-gift-postscript')?.remove();
     if(!mug&&!postcard)app.querySelector('.pb-presents')?.remove();
     const budget=app.querySelector('.pb-presents-budget');
     if(budget&&(!mug||!postcard))budget.textContent=householdGiftLine;

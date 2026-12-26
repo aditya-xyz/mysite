@@ -4,7 +4,7 @@ import {PrintProblem} from '../../src/printing.ts';
 // Every condition is repeated in DELETE so a new reference cannot slip between
 // the initial explanation and the database write.
 const unused=`
- NOT EXISTS (SELECT 1 FROM invites i WHERE i.person_id=?1
+ NOT EXISTS (SELECT 1 FROM invites i WHERE i.verifier_id=?1 OR i.person_id=?1
    OR EXISTS (SELECT 1 FROM json_each(i.member_ids) m WHERE m.value=?1))
  AND NOT EXISTS (SELECT 1 FROM editions e,json_each(e.draft_json,'$.photos') p,
    json_each(p.value,'$.recipients') r WHERE r.value=?1)

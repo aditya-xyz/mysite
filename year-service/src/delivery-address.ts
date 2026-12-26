@@ -35,9 +35,9 @@ export async function confirmDelivery(request:Request,env:AddressEnv,invite:Invi
 }
 async function requireDeliveryEligibility(request:Request,env:AddressEnv,invite:InvitationAudience){
  const postcard=await printContext(request,env,invite);
- if(!postcard.window.closed&&(!postcard.reason||postcard.needsAddress))return;
+ if(!postcard.reason||postcard.needsAddress)return;
  if(await mugOrderEligible(request,env,invite,postcard.window,postcard.edition))return;
- if(postcard.window.closed)throw new PrintProblem(403,'The gift deadline has passed.');
+ if(postcard.window.closed&&!postcard.window.postcardCutoffExempt)throw new PrintProblem(403,'The gift deadline has passed.');
  throw new PrintProblem(403,'Gifts are not available for this invitation.');
 }
 export async function deliveryAddressRoute(request:Request,env:AddressEnv,invite:InvitationAudience,path:string,readBody:()=>Promise<Record<string,unknown>>){

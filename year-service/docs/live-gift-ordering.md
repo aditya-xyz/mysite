@@ -3,7 +3,7 @@
 With live fulfillment deployed, **Allow complimentary mug** and **Allow
 complimentary print** enable checkout for their respective gifts on an active
 invitation. Checkout creates a \`live_gift_orders\` row with the invitation's
-verification contact and household membership. Fulfillment rechecks the flag
+primary recipient and household membership. Fulfillment rechecks the flag
 and identity before contacting the supplier. Admin recipient previews cannot
 check out.
 

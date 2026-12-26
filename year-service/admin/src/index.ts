@@ -250,7 +250,7 @@ async function route(request: Request, env: Env, actor: string) {
   }
   if (path === "/api/state" && request.method === "GET") {
     const row = await edition(env,year);
-    const people = await env.DB.prepare("SELECT id,person_id,name,phone,expires_at,revoked_at,addressed_to,member_ids,version,language,share_socials,allow_mug,mug_cutoff_exempt,allow_print,allow_paperless,print_address_key,link_sent,opened_at,open_count+imported_open_count AS open_count,return_visits,token_encrypted IS NOT NULL AS has_link FROM invites WHERE edition_year=?1 ORDER BY name").bind(year).all();
+    const people = await env.DB.prepare("SELECT id,person_id,verifier_id,name,phone,expires_at,revoked_at,addressed_to,member_ids,version,language,share_socials,allow_mug,mug_cutoff_exempt,postcard_cutoff_exempt,allow_print,allow_paperless,print_address_key,link_sent,opened_at,open_count+imported_open_count AS open_count,return_visits,token_encrypted IS NOT NULL AS has_link FROM invites WHERE edition_year=?1 ORDER BY name").bind(year).all();
     const paperless=await env.DB.prepare('SELECT id,invitation_id,member_ids FROM digital_postcards WHERE year=?1').bind(year).all<{id:string;invitation_id:string;member_ids:string}>();
     const media = await env.DB.prepare("SELECT id,filename,mime,bytes,created_at,deleting AS deletion_pending,original_key IS NOT NULL AS has_original,viewer_key IS NOT NULL AS has_viewer FROM media_objects WHERE year=?1 ORDER BY created_at DESC,id").bind(year).all();
     return json({actor,year,liveMugs:liveMugsConfigured(env),livePostcards:livePostcardsConfigured(env),allowPrintOrders:!!(row as EditionRow&{allow_print_orders:number}).allow_print_orders,allowMugOrders:!!(row as EditionRow&{allow_mug_orders:number}).allow_mug_orders,printMode:simulatedOrders(request,env)?'local_mock':'disabled',addressVerificationMode:addressMode(request,env),draft:await canonicalDraft(JSON.parse(row.draft_json),env.DB,year),version:row.draft_version,publishedVersion:row.published_version,publishedAt:row.published_at,isActive:!!row.is_active,takenOfflineAt:row.taken_offline_at,publicationRevision:row.publication_revision,people:people.results.map(p=>({...p,addressedTo:p.addressed_to||p.name,memberIds:JSON.parse(p.member_ids as string),paperlessId:paperless.results.find(d=>d.invitation_id===p.id||JSON.parse(d.member_ids).some((member:string)=>householdMembers(p as unknown as InvitationAudience).includes(member)))?.id||null})),media:media.results});
@@ -358,21 +358,25 @@ async function route(request: Request, env: Env, actor: string) {
     if(data.shareSocials!==undefined && typeof data.shareSocials!=="boolean")return fail("Choose whether to share socials.");
     if(data.allowMug!==undefined&&typeof data.allowMug!=="boolean")return fail("Choose whether to allow a complimentary mug.");
     if(data.mugCutoffExempt!==undefined&&typeof data.mugCutoffExempt!=="boolean")return fail("Choose whether to allow mug orders after the cutoff.");
+    if(data.postcardCutoffExempt!==undefined&&typeof data.postcardCutoffExempt!=="boolean")return fail("Choose whether to allow postcard orders after the cutoff.");
     if(data.allowPrint!==undefined&&typeof data.allowPrint!=="boolean")return fail("Choose whether to allow a complimentary print.");
     if(data.allowPaperless!==undefined&&typeof data.allowPaperless!=="boolean")return fail("Choose whether to allow paperless postcards.");
     if(data.language!==undefined&&!['en','mr','zh-TW'].includes(data.language as string))return fail('Choose English, Marathi or Traditional Chinese.');
     const members=data.memberIds??[personId];
     if(!Array.isArray(members)||!members.length||members.length>20||members.some(id=>typeof id!=="string")||new Set(members).size!==members.length)
       return fail("Choose between 1 and 20 different people for the invitation.");
-    if(!members.includes(personId))return fail("The verification contact must be included in this invitation.");
+    // An outside verifier receives SMS only. Keep delivery and photos with the recipients.
+    const recipientId=members.includes(personId)?personId:members[0];
+    const ids=[...new Set([...members,personId])];
     const people=await env.DB.prepare("SELECT id,name,phone,version FROM people WHERE id IN (SELECT value FROM json_each(?1))")
-      .bind(JSON.stringify(members)).all<Contact>();
-    if(people.results.length!==members.length)throw new Problem(404,"Person not found. Add them in People first.");
+      .bind(JSON.stringify(ids)).all<Contact>();
+    if(people.results.length!==ids.length)throw new Problem(404,"Person not found. Add them in People first.");
     const contact=people.results.find(p=>p.id===personId)!;
+    const recipient=people.results.find(p=>p.id===recipientId)!;
     if(!contact.phone)return fail("Choose a verification contact with a phone number.");
     let printKey:string|null=null;
     if(data.allowPrint===true){
-      const mailing=await env.DB.prepare('SELECT * FROM people WHERE id=?1 AND version=?2').bind(contact.id,contact.version).first<AddressState&{mailing_address:string|null;address_verification_key:string|null}>();
+      const mailing=await env.DB.prepare('SELECT * FROM people WHERE id=?1 AND version=?2').bind(recipient.id,recipient.version).first<AddressState&{mailing_address:string|null;address_verification_key:string|null}>();
       if(!mailing)throw new Problem(409,'The contact changed. Refresh before saving the invitation.');
       if(addressVerificationCurrent(mailing)&&mailing.mailing_address)printKey=mailing.address_verification_key;
     }
@@ -380,10 +384,10 @@ async function route(request: Request, env: Env, actor: string) {
     if(invitationRoute){
       if(!Number.isInteger(data.version))return fail("Missing invitation version.");
       const id=invitationRoute[1];
-      const saved=await env.DB.prepare(`UPDATE invites SET person_id=?1,name=?2,phone=?3,addressed_to=?4,member_ids=?5,language=coalesce(?14,language),allow_paperless=coalesce(?15,allow_paperless),share_socials=coalesce(?10,share_socials),allow_mug=coalesce(?11,allow_mug),mug_cutoff_exempt=coalesce(?16,mug_cutoff_exempt),allow_print=CASE WHEN ?12 IS NOT NULL THEN ?12 WHEN person_id<>?1 THEN 0 ELSE allow_print END,print_address_key=CASE WHEN ?12=1 THEN ?13 WHEN ?12=0 OR person_id<>?1 THEN NULL ELSE print_address_key END,version=version+1,
+      const saved=await env.DB.prepare(`UPDATE invites SET person_id=?1,verifier_id=nullif(?17,?1),name=?2,phone=?3,addressed_to=?4,member_ids=?5,language=coalesce(?14,language),allow_paperless=coalesce(?15,allow_paperless),share_socials=coalesce(?10,share_socials),allow_mug=coalesce(?11,allow_mug),mug_cutoff_exempt=coalesce(?16,mug_cutoff_exempt),postcard_cutoff_exempt=coalesce(?19,postcard_cutoff_exempt),allow_print=CASE WHEN ?12 IS NOT NULL THEN ?12 WHEN person_id<>?1 THEN 0 ELSE allow_print END,print_address_key=CASE WHEN ?12=1 THEN ?13 WHEN ?12=0 OR person_id<>?1 THEN NULL ELSE print_address_key END,version=version+1,
         challenge_expires_at=CASE WHEN person_id<>?1 OR member_ids<>?5 THEN 0 ELSE challenge_expires_at END
-        WHERE id=?6 AND edition_year=?7 AND version=?8 AND EXISTS(SELECT 1 FROM people WHERE id=?1 AND version=?9) RETURNING id`)
-        .bind(contact.id,contact.name,contact.phone,addressedTo,JSON.stringify(members),id,year,data.version as number,contact.version,data.shareSocials===undefined?null:Number(data.shareSocials),data.allowMug===undefined?null:Number(data.allowMug),data.allowPrint===undefined?null:Number(data.allowPrint),printKey,data.language===undefined?null:data.language as string,data.allowPaperless===undefined?null:Number(data.allowPaperless),data.mugCutoffExempt===undefined?null:Number(data.mugCutoffExempt)).first();
+        WHERE id=?6 AND edition_year=?7 AND version=?8 AND EXISTS(SELECT 1 FROM people WHERE id=?1 AND version=?9) AND EXISTS(SELECT 1 FROM people WHERE id=?17 AND version=?18 AND phone=?3) RETURNING id`)
+        .bind(recipient.id,contact.name,contact.phone,addressedTo,JSON.stringify(members),id,year,data.version as number,recipient.version,data.shareSocials===undefined?null:Number(data.shareSocials),data.allowMug===undefined?null:Number(data.allowMug),data.allowPrint===undefined?null:Number(data.allowPrint),printKey,data.language===undefined?null:data.language as string,data.allowPaperless===undefined?null:Number(data.allowPaperless),data.mugCutoffExempt===undefined?null:Number(data.mugCutoffExempt),contact.id,contact.version,data.postcardCutoffExempt===undefined?null:Number(data.postcardCutoffExempt)).first();
       if(!saved)throw new Problem(409,"This invitation changed in another window. Refresh before editing again.");
       await audit(env,actor,"edit-invitation",id).run();
       return json({saved:true});
@@ -391,12 +395,14 @@ async function route(request: Request, env: Env, actor: string) {
     const count=await env.DB.prepare("SELECT count(*) n FROM invites WHERE edition_year=?1").bind(year).first<{n:number}>();
     if(count && count.n>=100)return fail("This scrapbook supports up to 100 invitations.");
     const id="person-"+token().slice(0,24),raw=token();
-    const created=await env.DB.prepare(`INSERT INTO invites(id,person_id,token_hash,name,phone,expires_at,edition_year,addressed_to,member_ids,share_socials,token_encrypted,allow_mug,allow_print,print_address_key,language,allow_paperless,mug_cutoff_exempt)
-      SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?11,?12,?13,?14,?15,?16,?17,?18 FROM people WHERE id=?2 AND version=?10 AND phone IS NOT NULL ON CONFLICT(edition_year,person_id) WHERE person_id IS NOT NULL DO NOTHING RETURNING id`)
-      .bind(id,contact.id,await digest(raw),contact.name,contact.phone,now()+90*86400,year,addressedTo,JSON.stringify(members),contact.version,Number(!!data.shareSocials),await sealLink(raw,env.INVITATION_LINK_KEY,id,year),Number(!!data.allowMug),Number(!!data.allowPrint),printKey,(data.language||'en') as string,Number(data.allowPaperless!==false),Number(data.mugCutoffExempt===true)).first();
-    if(!created)throw new Problem(409,"This verification contact already has an invitation here. Edit their existing invitation to include both people.");
+    const created=await env.DB.prepare(`INSERT INTO invites(id,person_id,token_hash,name,phone,expires_at,edition_year,addressed_to,member_ids,share_socials,token_encrypted,allow_mug,allow_print,print_address_key,language,allow_paperless,mug_cutoff_exempt,verifier_id,postcard_cutoff_exempt)
+      SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?11,?12,?13,?14,?15,?16,?17,?18,nullif(?19,?2),?22 FROM people WHERE id=?2 AND version=?10
+      AND EXISTS(SELECT 1 FROM people WHERE id=?19 AND version=?20 AND phone=?5)
+      AND (?21=1 OR NOT EXISTS(SELECT 1 FROM invites WHERE edition_year=?7 AND person_id=?2)) RETURNING id`)
+      .bind(id,recipient.id,await digest(raw),contact.name,contact.phone,now()+90*86400,year,addressedTo,JSON.stringify(members),recipient.version,Number(!!data.shareSocials),await sealLink(raw,env.INVITATION_LINK_KEY,id,year),Number(!!data.allowMug),Number(!!data.allowPrint),printKey,(data.language||'en') as string,Number(data.allowPaperless!==false),Number(data.mugCutoffExempt===true),contact.id,contact.version,Number(data.verificationContactId!==undefined),Number(data.postcardCutoffExempt===true)).first();
+    if(!created)throw new Problem(409,"Refresh People and use the invitation form to confirm the recipients and verification contact.");
     await audit(env,actor,"create-invitation",id).run();
-    return json({id,personId:contact.id,url:invitationUrl(env,raw)},201);
+    return json({id,personId:recipient.id,verificationContactId:contact.id,url:invitationUrl(env,raw)},201);
   }
   if (path === "/api/people" && request.method === "POST") {
     const data = await body(request), name = text(data.name,"name",100), phone = text(data.phone,"phone number",20);
@@ -416,9 +422,9 @@ async function route(request: Request, env: Env, actor: string) {
   if (detailsRoute && request.method === "POST") {
     const id=detailsRoute[1],data=await body(request),name=text(data.name,"name",100),phone=text(data.phone??"","phone number",20,false)||null;
     if (!phone || !/^\+[1-9]\d{7,14}$/.test(phone)) return fail("Use a full phone number including country code.");
-    const current=await env.DB.prepare("SELECT phone,person_id FROM invites WHERE id=?1 AND edition_year=?2").bind(id,year).first<{phone:string;person_id:string}>();
+    const current=await env.DB.prepare("SELECT phone,coalesce(verifier_id,person_id) AS person_id FROM invites WHERE id=?1 AND edition_year=?2").bind(id,year).first<{phone:string;person_id:string}>();
     if (!current) throw new Problem(404,"Recipient not found.");
-    const duplicate=await env.DB.prepare("SELECT id FROM invites WHERE phone=?1 AND id<>?2 AND edition_year=?3").bind(phone,id,year).first();
+    const duplicate=await env.DB.prepare("SELECT id FROM invites WHERE phone=?1 AND coalesce(verifier_id,person_id)<>?2 AND edition_year=?3").bind(phone,current.person_id,year).first();
     if (duplicate) return fail("That phone number is already assigned to another person.");
     const changed=current.phone!==phone;
     await env.DB.prepare("UPDATE people SET name=?1,phone=?2,version=version+1,updated_at=unixepoch() WHERE id=?3")
@@ -522,12 +528,8 @@ export default {
     } catch (error) {
       if (error instanceof Problem || error instanceof PrintProblem || error instanceof UploadProblem || error instanceof SmsTestProblem) response=json({error:error.message},error.status);
       else if(error instanceof Error&&error.message.includes('photo is no longer available'))response=json({error:'A photo was deleted in another tab. Remove it from this draft before saving or publishing.'},409);
-      else if (error instanceof Error && error.message.includes("UNIQUE constraint failed: invites.edition_year, invites.phone"))
-        response=json({error:"That phone number is already in this scrapbook. Refresh to see the latest invitations."},409);
       else if(error instanceof Error && error.message.includes("verification contact needs a phone"))
         response=json({error:"This person is a verification contact. Choose another contact on their invitations before removing the phone number."},400);
-      else if(error instanceof Error && error.message.includes("UNIQUE constraint failed: invites.edition_year, invites.person_id"))
-        response=json({error:"This verification contact already has an invitation here. Edit the existing invitation instead."},409);
       else if(error instanceof Error && error.message.includes("UNIQUE constraint failed: people.phone"))
         response=json({error:"That phone number belongs to another person in People."},409);
       else response=json({error:"Something went wrong. Please try again."},500);

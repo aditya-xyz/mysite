@@ -72,6 +72,8 @@ test('persistent people, migration compatibility, and explicit scrapbook invitat
     await db.batch((await readFile("migrations/0050_invitation_activity.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
     await db.batch((await readFile("migrations/0051_return_visit_device.sql","utf8")).split("--> statement-breakpoint").map(sql=>db.prepare(sql)));
     await migrate('0053_mug_cutoff_exemption.sql');
+    await db.batch((await readFile('migrations/0054_shared_verification.sql','utf8')).split('--> statement-breakpoint').map(sql=>db.prepare(sql)));
+    await db.exec(await readFile('migrations/0055_postcard_cutoff_exemption.sql','utf8'));
     let oldPerson='',newPerson='',version=1,inviteId='',newRaw='';
     await t.test('migration links existing invitations without changing tokens, sessions, or manifests',async()=>{
       const contacts=await (await req('contacts')).json() as {people:{id:string;name:string;version:number}[]};
@@ -111,9 +113,11 @@ test('persistent people, migration compatibility, and explicit scrapbook invitat
       assert.equal((await db.prepare('SELECT mug_cutoff_exempt FROM invites WHERE id=?1').bind(inviteId).first<any>()).mug_cutoff_exempt,0);
       assert.equal((await req('editions/2026/invitations',{personId:newPerson})).status,409);
       assert.equal((await db.prepare('SELECT token_hash FROM invites WHERE id=?').bind(inviteId).first<{token_hash:string}>())!.token_hash,record.token_hash);
-      const nextEdition=await req('editions/2027/invitations',{personId:newPerson,allowMug:true,mugCutoffExempt:true});
+      assert.equal(await db.prepare('SELECT postcard_cutoff_exempt FROM invites WHERE id=?').bind(inviteId).first('postcard_cutoff_exempt'),0);
+      const nextEdition=await req('editions/2027/invitations',{personId:newPerson,allowMug:true,mugCutoffExempt:true,postcardCutoffExempt:true});
       assert.equal(nextEdition.status,201);
       const {id:nextInvite}=await nextEdition.json() as {id:string};
+      assert.equal(await db.prepare('SELECT postcard_cutoff_exempt FROM invites WHERE id=?').bind(nextInvite).first('postcard_cutoff_exempt'),1);
       assert.equal((await db.prepare('SELECT mug_cutoff_exempt FROM invites WHERE id=?1').bind(nextInvite).first<any>()).mug_cutoff_exempt,1);
       assert.equal((await req('editions/2026/invitations',{personId:'missing'})).status,404);
       assert.equal((await db.prepare('SELECT count(*) n FROM sessions').first<{n:number}>())!.n,2);
@@ -153,13 +157,12 @@ test('persistent people, migration compatibility, and explicit scrapbook invitat
 
     let ben='',jerry='',coupleId='',coupleRaw='',coupleVersion=1;
     const inviteCookie=()=>({'Cookie':'__Host-year_invite='+coupleRaw,Origin:'https://guest.test','Content-Type':'application/json'});
-    await t.test('couples include a person without a phone, but need exactly one included verification contact',async()=>{
+    await t.test('couples include a person without a phone, and need a verifier with a phone',async()=>{
       ben=(await (await req('contacts',{name:'Ben',phone:'+15555550110'})).json() as {person:{id:string}}).person.id;
       jerry=(await (await req('contacts',{name:'Jerry'})).json() as {person:{id:string}}).person.id;
       assert.equal((await req('contacts',{name:'Another partner',phone:''})).status,201,'Multiple people may have no phone');
       for(const data of [
         {memberIds:[ben,jerry],verificationContactId:jerry,addressedTo:'Ben & Jerry'},
-        {memberIds:[jerry],verificationContactId:ben,addressedTo:'Ben & Jerry'},
         {memberIds:[ben,ben],verificationContactId:ben,addressedTo:'Ben & Ben'},
         {memberIds:[ben,'missing'],verificationContactId:ben,addressedTo:'Friends'},
         {memberIds:[ben,jerry],verificationContactId:ben,addressedTo:' '}
@@ -198,6 +201,31 @@ test('persistent people, migration compatibility, and explicit scrapbook invitat
       const preview=await (await req('editions/2026/preview?invitation='+coupleId)).json() as {name:string;photos:{id:string}[]};
       assert.equal(preview.name,'Ben & Jerry');assert.equal(preview.photos[0].id,'legacy-photo');
       assert.equal((await req('editions/2027/preview?invitation='+coupleId)).status,404);
+    });
+    await t.test('one phone verifies separate invites without adding the verifier to the recipient audience',async()=>{
+      const settings={memberIds:[jerry],verificationContactId:ben,addressedTo:'Jerry',allowMug:true,mugCutoffExempt:true};
+      const created=await req('editions/2026/invitations',settings);
+      assert.equal(created.status,201,await created.clone().text());
+      const {id,url}=await created.json() as {id:string;url:string};
+      const record=await db.prepare('SELECT person_id,verifier_id,phone,member_ids,allow_mug,mug_cutoff_exempt,version FROM invites WHERE id=?').bind(id).first<any>();
+      assert.equal(record.person_id,jerry);assert.equal(record.verifier_id,ben);
+      assert.equal(record.phone,'+15555550110');assert.deepEqual(JSON.parse(record.member_ids),[jerry]);
+      assert.equal(record.allow_mug,1);assert.equal(record.mug_cutoff_exempt,1);
+      const raw=url.split('#')[1];
+      await db.prepare('UPDATE invites SET challenge_expires_at=? WHERE id=?').bind(expiry,coupleId).run();
+      const headers={...inviteCookie(),Cookie:'__Host-year_invite='+raw};
+      const send=await mf.dispatchFetch('https://guest.test/api/send',{method:'POST',headers,body:'{}'});
+      assert.equal(send.status,200,await send.clone().text());
+      assert.equal(await db.prepare('SELECT challenge_expires_at FROM invites WHERE id=?').bind(coupleId).first('challenge_expires_at'),0);
+      const verified=await mf.dispatchFetch('https://guest.test/api/verify',{method:'POST',headers,body:JSON.stringify({code:'123456'})});
+      assert.equal(verified.status,200);
+      const session=verified.headers.get('Set-Cookie')!.match(/__Host-year_session=([^;]+)/)![1];
+      assert.equal((await guest('media/for-ben/original',session)).status,404);
+      assert.equal((await guest('journal',session)).status,200);
+      assert.equal((await req('editions/2026/invitations/'+id+'/details',{...settings,verificationContactId:newPerson,version:record.version})).status,200);
+      assert.equal((await guest('journal',session)).status,401);
+      assert.equal((await guest('journal',coupleRaw)).status,200);
+      await db.prepare('UPDATE invites SET revoked_at=unixepoch() WHERE id=?').bind(id).run();
     });
     await t.test('editable greeting retains sessions and tokens; audience changes end sessions and pending codes',async()=>{
       const update=(memberIds:string[],verificationContactId:string,addressedTo:string,v=coupleVersion)=>req(`editions/2026/invitations/${coupleId}/details`,{memberIds,verificationContactId,addressedTo,version:v});
